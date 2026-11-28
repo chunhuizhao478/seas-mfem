@@ -34,6 +34,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <functional>
 #include <iostream>
@@ -106,7 +107,17 @@ static bool AbortsInChild(const std::function<void()> &fn)
 {
    std::cout.flush(); std::cerr.flush();
    pid_t pid = fork();
-   if (pid == 0) { freopen("/dev/null", "w", stderr); freopen("/dev/null", "w", stdout); fn(); _exit(0); }
+   // SEAS_TEST_VERBOSE: keep the child's output (which check refused the deck)
+   if (pid == 0)
+   {
+      if (!std::getenv("SEAS_TEST_VERBOSE")) { freopen("/dev/null", "w", stderr); freopen("/dev/null", "w", stdout); }
+      // a refused deck ends through MPI_Abort, and Open MPI's abort can hang
+      // in a forked child (PMIx_Abort; seen on the Mac in T8): the alarm ends
+      // such a child, which the parent counts as refused like any other
+      // abnormal end.  A deck that loads exits 0 long before.
+      alarm(10);
+      fn(); _exit(0);
+   }
    int status = 0; waitpid(pid, &status, 0);
    return !(WIFEXITED(status) && WEXITSTATUS(status) == 0);
 }
@@ -148,6 +159,43 @@ int main(int argc, char **argv)
    const std::string gfile = "file = \"" + grid + "\"\n";
    auto write_deck = [](const std::string &text) { const std::string p = "/tmp/seas_test_cycle_hetero_deck.toml";
                                                    std::ofstream(p) << text; return p; };
+   // First of all the tests: a refused deck ends its forked child through
+   // MPI_Abort, and Open MPI's abort hangs in a child forked after the parent
+   // has loaded a deck with its grids (PMIx_Abort; Mac, Open MPI 5).
+   std::cout << "T8 [cycle.qd] stage_guess = \"safeguarded\" and guess_norm (general-fix plan rev 2, part A)\n";
+   {
+      // the UCERF 250 m H5 deck (esdirk, stage_guess = "extrapolate"), its stage_guess line replaced
+      const std::string ucerf = "config/fd_cycle/ucerf2d_saf_sjf_250m_R70_avg_tip_contact_pml0p01_retry_esdirk_"
+                                "fast_pw2p6_dtel_lts_2p5d_dc026_relax5k_noquench_visco_qs0p05vs_fwdamp0p2_"
+                                "100ev_vol_fd.toml";
+      const std::string text = ReadFile(ucerf);
+      const std::string line = "stage_guess   = \"extrapolate\"\n";
+      const size_t at = text.find("\n" + line);
+      CHECK(at != std::string::npos, "the test deck has stage_guess = \"extrapolate\"");
+      auto deck = [&](const std::string &repl)
+      { return write_deck(text.substr(0, at + 1) + repl + text.substr(at + 1 + line.size())); };
+      auto loads = [&](const std::string &repl, const std::string &sg, const std::string &gn)
+      {
+         const std::string p = deck(repl);
+         if (AbortsInChild([&] { cycle::CycleConfig::Load(p); })) { return false; }
+         const cycle::CycleConfig c = cycle::CycleConfig::Load(p);
+         return c.qd.stage_guess == sg && c.qd.guess_norm == gn;
+      };
+      auto refused = [&](const std::string &repl)
+      { const std::string p = deck(repl); return AbortsInChild([&] { cycle::CycleConfig::Load(p); }); };
+      // the refusals first: after this deck has been loaded in the parent, a
+      // forked child's MPI_Abort hangs (PMIx_Abort; Mac, Open MPI 5)
+      CHECK(refused("stage_guess   = \"best\"\n"), "unknown stage_guess refused");
+      CHECK(refused("stage_guess   = \"safeguarded\"\nguess_norm    = \"max\"\n"), "unknown guess_norm refused");
+      CHECK(refused(line + "guess_norm    = \"scaled\"\n"), "guess_norm without safeguarded refused");
+      CHECK(refused("stage_guess   = \"previous\"\nguess_norm    = \"l2\"\n"), "guess_norm with previous refused");
+      CHECK(loads(line, "extrapolate", "l2"), "the deck as it is: extrapolate (guess_norm unused, l2)");
+      CHECK(loads("stage_guess   = \"safeguarded\"\n", "safeguarded", "l2"),
+            "safeguarded parses; guess_norm defaults to l2");
+      CHECK(loads("stage_guess   = \"safeguarded\"\nguess_norm    = \"scaled\"\n", "safeguarded", "scaled"),
+            "safeguarded with guess_norm = scaled parses");
+   }
+
 
    std::cout << "T1 parser\n";
    {

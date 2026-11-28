@@ -1346,7 +1346,7 @@ public:
       long steps = 0;
       real_t t0 = 0.0, t1 = 0.0;    ///< [s]
       long newton_its = 0, factors = 0, failed_solves = 0, columns = 0;
-      long dropped = 0;             ///< gap columns released after failed solves
+      long guess_extrap = 0, guess_prev = 0, guess_same = 0, guess_split = 0;   ///< safeguarded
       long cached = 0;              ///< gap columns held at the end
       long max_open = 0;            ///< most open points in one solve (whole run)
       double wall = 0.0;            ///< [s]
@@ -1363,7 +1363,10 @@ public:
       r.factors = c.factors - imp_mark_.factors;
       r.failed_solves = c.newton_fails - imp_mark_.newton_fails;
       r.columns = c.columns - imp_mark_.columns;
-      r.dropped = c.dropped - imp_mark_.dropped;
+      r.guess_extrap = c.guess_extrap - imp_mark_.guess_extrap;
+      r.guess_prev = c.guess_prev - imp_mark_.guess_prev;
+      r.guess_same = c.guess_same - imp_mark_.guess_same;
+      r.guess_split = c.guess_split - imp_mark_.guess_split;
       r.cached = imp_->CachedColumns();
       r.max_open = c.max_open;
       r.wall = imp_wall_;
@@ -1481,6 +1484,7 @@ private:
       set.newton_local = cfg_.qd.newton_local;
       set.dense_lu = cfg_.qd.dense_lu;
       set.stage_guess = cfg_.qd.stage_guess;
+      set.guess_norm = cfg_.qd.guess_norm;
       set.atol = cfg_.qd.ts_atol;
       set.rtol = cfg_.qd.ts_rtol;
       DomainOp *dom = dom_.get();
@@ -1509,6 +1513,10 @@ private:
                    "for G and the factor), newton_tol " << set.newton_tol << ", newton_max_it "
                    << set.newton_max_it << ", jacobian_reuse " << set.jacobian_reuse
                    << ", newton_local " << (set.newton_local ? "on" : "off")
+                   << (set.stage_guess == "safeguarded"
+                       ? ", stage_guess safeguarded (the extrapolated guess or the stage "
+                         "before, whichever has the smaller " + set.guess_norm + " residual)"
+                       : std::string())
                    << (set.stage_guess == "extrapolate"
                        ? ", stage_guess extrapolate (Newton starts from the last "
                          "step's dense output)" : "") << "\n";
@@ -1687,7 +1695,7 @@ private:
       PetscScalar *a = nullptr;
       {
          QDTimer tm("QDPostState");
-         if (self->cfg_.qd.stage_guess == "extrapolate")
+         if (self->cfg_.qd.stage_guess != "previous")   // extrapolate, safeguarded
          {
             // PETSc restarts the step (TSRestartStep: no stage history, so no
             // extrapolated first guess) whenever PostStep touched the

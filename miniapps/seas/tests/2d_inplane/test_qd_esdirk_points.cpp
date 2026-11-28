@@ -623,11 +623,14 @@ void TestT0d(MPI_Comm comm)
 
 // ---- T0e ---------------------------------------------------------------------------
 
-// The gap-column cache after a failed Newton solve (Vista 1167994 / 1171010:
-// the columns of points opened only by failed iterates filled the node).
+// The gap-column counters of the per-phase log (QDImplicitFault::CachedColumns
+// and Counts::columns): columns held and fetched.  (The release of a failed
+// solve's columns, 20b2ab97, was taken out again: it ran for 8 of 534
+// rejected steps of the H5 +V run and freed 112 of 6,692 columns; general-fix
+// plan rev 2, F5.)
 void TestT0e(MPI_Comm comm)
 {
-   Say("T0e: gap columns of a failed solve are released, accepted ones kept");
+   Say("T0e: gap-column counters");
    const int N = 6;
    const double k = 5e7, gam = 1e8;
    auto s0 = [](int j) { return (j == 1) ? -4e5 : ((j == 2) ? -1e5 : ((j == 4) ? -2e5 : 5e6)); };
@@ -636,36 +639,18 @@ void TestT0e(MPI_Comm comm)
    const int n = f.NumOwned();
    std::vector<real_t> U(3 * n, 0.0), Ud(3 * n, 0.0);
    for (int o = 0; o < n; o++) { U[3 * o] = 1e-3; U[3 * o + 1] = 0.6; }
-   // (a) a Jacobian at g = 0 with points in tension fetches their columns
-   //     (as a Newton iterate does); a failed solve releases them all
+   Check(f.CachedColumns() == 0 && f.GetCounts().columns == 0, "T0e no column at the start");
+   // a Jacobian at g = 0 with points 1, 2 and 4 in tension fetches their columns
    f.Jacobian(0.0, U.data(), Ud.data(), 1.0);
-   const long c1 = f.CachedColumns();
-   std::vector<real_t> b(3 * n), y1(3 * n), y2(3 * n);
-   // slip and psi rows only: a closed point carries no gap residual
-   for (int i = 0; i < 3 * n; i++) { b[i] = (i % 3 == 2) ? 0.0 : 1.0 + 0.1 * i; }
-   f.ApplyInverse(b.data(), y1.data());
-   f.ReleaseUnacceptedColumns();
-   bool none = true;
-   for (int j = 0; j < N; j++) { none = none && !f.HasColumn(j); }
-   Check(c1 >= 1 && f.CachedColumns() == 0 && none && f.GetCounts().dropped == c1,
-         "T0e (a) " + std::to_string(c1) + " iterate columns released by a failed solve");
-   // (b) the next Jacobian fetches them again and gives the same inverse
+   Check(f.CachedColumns() == 3 && f.GetCounts().columns == 3 && f.HasColumn(1) && f.HasColumn(2) &&
+         f.HasColumn(4), "T0e 3 points on the open branch: 3 columns fetched and held");
+   // the same iterate again: nothing new
    f.Jacobian(0.0, U.data(), Ud.data(), 1.0);
-   f.ApplyInverse(b.data(), y2.data());
-   Check(f.CachedColumns() == c1 && y1 == y2,
-         "T0e (b) refetched: the same columns and the same Newton inverse bit for bit");
-   // (c) columns of an accepted state are kept: the consistent start's and
-   //     EnsureColumn's survive a failed solve
-   QDImplicitFault h(comm, Chain(comm, N, k, gam, tp, s0, 0.0), QDImplicitSettings());
-   std::vector<real_t> W(3 * n, 0.0);
-   for (int o = 0; o < n; o++) { W[3 * o] = 1e-3; W[3 * o + 1] = 0.6; }
-   h.ConsistentStart(0.0, W.data());
-   h.EnsureColumn(5);
-   const long kept = h.CachedColumns();
-   h.ReleaseUnacceptedColumns();
-   Check(kept >= 2 && h.CachedColumns() == kept && h.HasColumn(5) && h.GetCounts().dropped == 0,
-         "T0e (c) the consistent start's and EnsureColumn's " + std::to_string(kept) +
-         " columns are kept");
+   f.EnsureColumn(1);
+   Check(f.CachedColumns() == 3 && f.GetCounts().columns == 3, "T0e a held column is not fetched again");
+   f.EnsureColumn(5);
+   Check(f.CachedColumns() == 4 && f.GetCounts().columns == 4 && f.HasColumn(5),
+         "T0e EnsureColumn fetches a missing one");
 }
 
 // ---- T1a ---------------------------------------------------------------------------
@@ -988,7 +973,9 @@ void TestT1d(MPI_Comm comm)
 
 // ---- T0c ---------------------------------------------------------------------------
 
-RunOut ChainRun(MPI_Comm comm, std::vector<real_t> *open_counts)
+RunOut ChainRun(MPI_Comm comm, std::vector<real_t> *open_counts,
+                const std::string &stage_guess = "", const std::string &guess_norm = "",
+                bool abrupt = false)
 {
    const int N = 6;
    const double k = 0.5 * ph.kc(), gam = 2.0 * k, T = 3e8;
@@ -1003,11 +990,16 @@ RunOut ChainRun(MPI_Comm comm, std::vector<real_t> *open_counts)
    P.extra_load = [=](real_t t, int j, real_t &dt, real_t &ds)
    {
       dt = 0.0;
-      ds = (j < 2) ? -1.2 * ph.sigma * std::max(0.0, std::sin(M_PI * (3.0 * t / T - 1.0)))
-           : 0.0;
+      // abrupt: the pull is switched on and off in one step (T0i), so the
+      // dense output of the step before says nothing about the next one
+      const double pull = abrupt ? ((t > T / 3.0 && t < 2.0 * T / 3.0) ? 1.0 : 0.0)
+                          : std::max(0.0, std::sin(M_PI * (3.0 * t / T - 1.0)));
+      ds = (j < 2) ? -1.2 * ph.sigma * pull : 0.0;
    };
    QDImplicitSettings set;
    set.newton_tol = newton_tol;
+   if (!stage_guess.empty()) { set.stage_guess = stage_guess; }
+   if (!guess_norm.empty()) { set.guess_norm = guess_norm; }
    QDImplicitFault f(comm, P, set);
    std::vector<real_t> U0(3 * f.NumOwned());
    for (int o = 0; o < f.NumOwned(); o++) { U0[3 * o + 1] = PsiSS(ph.Vpl); }
@@ -1062,6 +1054,143 @@ void TestT0c()
    Check(rw.steps == steps && rw.final_all == fin && rw.t_end == tend,
          "T0c same steps and final state bit for bit on " + std::to_string(nranks) +
          " rank(s) and on 1 rank");
+}
+
+// T0g: stage_guess = "safeguarded" (general-fix plan rev 2, part A) on the
+// chain of T0c (events and opening): PETSc calls the guess hook at the stage
+// solves (K1), the run reaches T, and it agrees with "extrapolate" (the same
+// equations and tolerances; only the start of Newton can differ).  Where
+// the safeguard never moved a guess back, the run is "extrapolate" bit for
+// bit (K2: the extra residuals leave the solve untouched).
+void TestT0g()
+{
+   Say("T0g: stage_guess = \"safeguarded\" on the chain of T0c");
+   const RunOut re = ChainRun(MPI_COMM_WORLD, nullptr, "extrapolate");
+   double scale = 0.0;
+   for (real_t x : re.final_all) { scale = std::max(scale, std::abs(static_cast<double>(x))); }
+   for (const char *norm : {"l2", "scaled"})
+   {
+      const RunOut rs = ChainRun(MPI_COMM_WORLD, nullptr, "safeguarded", norm);
+      const QDImplicitFault::Counts &c = rs.counts;
+      double maxdiff = 0.0;
+      for (size_t i = 0; i < rs.final_all.size() && i < re.final_all.size(); i++)
+      {
+         maxdiff = std::max(maxdiff, std::abs(static_cast<double>(rs.final_all[i] - re.final_all[i])));
+      }
+      const std::string w = std::string("T0g ") + norm + ": ";
+      Say("    " + std::string(norm) + ": " + Summary(rs) + "; guesses extrapolated " +
+          std::to_string(c.guess_extrap) + ", moved back " + std::to_string(c.guess_prev) +
+          ", no extrapolation " + std::to_string(c.guess_same) + ", norms differ " +
+          std::to_string(c.guess_split) + "; max |state - extrapolate| " + Fmt(maxdiff, 3) +
+          " (largest entry " + Fmt(scale, 3) + "), steps " + std::to_string(rs.steps) + " vs " +
+          std::to_string(re.steps));
+      Check(c.guess_extrap + c.guess_prev > 0, w + "the guess hook runs at the stage solves (K1)");
+      Check(rs.reason == TS_CONVERGED_TIME && AllFinite(rs.final_all), w + "reaches T, finite");
+      Check(maxdiff <= 1e-3 * scale, w + "final state within 1e-3 of the extrapolate run's");
+      if (c.guess_prev == 0)
+      {
+         Check(rs.steps == re.steps && rs.final_all == re.final_all,
+               w + "no guess moved back: the extrapolate run bit for bit (K2)");
+      }
+   }
+   const RunOut rp = ChainRun(MPI_COMM_WORLD, nullptr, "previous");
+   Check(rp.counts.guess_extrap + rp.counts.guess_prev + rp.counts.guess_same == 0 &&
+         re.counts.guess_extrap + re.counts.guess_prev + re.counts.guess_same == 0,
+         "T0g previous and extrapolate: the hook is not installed");
+}
+
+// T0h: the two residual norms of the safeguard (QDImplicitFault::GuessNorms)
+// against a hand computation, and a non-finite residual as infinity.
+void TestT0h(MPI_Comm comm)
+{
+   Say("T0h: the safeguard's residual norms");
+   const int N = 6;
+   const double k = 5e7, gam = 1e8, h = 250.0;
+   auto s0 = [](int) { return 5e6; };
+   auto tp = [](int) { return -1e6; };
+   QDImplicitSettings S;
+   S.atol = 1e-7;
+   S.rtol = 1e-3;
+   QDImplicitFault f(comm, Chain(comm, N, k, gam, tp, s0, 0.0), S);
+   const int n = f.NumOwned(), lo = f.FirstOwned();
+   Vec X, F;
+   MFEM_VERIFY(VecCreateMPI(comm, 3 * n, PETSC_DETERMINE, &X) == PETSC_SUCCESS, "VecCreateMPI");
+   MFEM_VERIFY(VecDuplicate(X, &F) == PETSC_SUCCESS, "VecDuplicate");
+   PetscScalar *x, *ff;
+   VecGetArray(X, &x);
+   VecGetArray(F, &ff);
+   double s2 = 0.0, sc = 0.0;
+   for (int o = 0; o < n; o++)
+   {
+      const int j = lo + o;
+      const double xv[3] = {1e-2 * (j + 1), 0.6 + 0.01 * j, 0.0};
+      const double fv[3] = {1e-9 * (j + 1), -2e-10 * (j + 2), 3.0e3 * (j - 2)};   // m/s, 1/s, Pa
+      for (int c = 0; c < 3; c++)
+      {
+         x[3 * o + c] = xv[c];
+         ff[3 * o + c] = fv[c];
+         s2 += fv[c] * fv[c];
+         // no gap column is held: the gap rows are scaled by 1
+         const double e = (c == 2) ? fv[c] : fv[c] * h;
+         sc = std::max(sc, std::abs(e) / (S.atol + S.rtol * std::abs(xv[c])));
+      }
+   }
+   VecRestoreArray(F, &ff);
+   VecRestoreArray(X, &x);
+   MPI_Allreduce(MPI_IN_PLACE, &s2, 1, MPI_DOUBLE, MPI_SUM, comm);
+   MPI_Allreduce(MPI_IN_PLACE, &sc, 1, MPI_DOUBLE, MPI_MAX, comm);
+   double out[2] = {0.0, 0.0};
+   MFEM_VERIFY(f.GuessNorms(X, F, h, out) == PETSC_SUCCESS, "GuessNorms");
+   Say("    l2 " + Fmt(out[0], 12) + " (hand " + Fmt(std::sqrt(s2), 12) + "), scaled " +
+       Fmt(out[1], 12) + " (hand " + Fmt(sc, 12) + ")");
+   Check(std::abs(out[0] - std::sqrt(s2)) <= 1e-14 * std::sqrt(s2), "T0h l2 norm = the hand value");
+   Check(std::abs(out[1] - sc) <= 1e-14 * sc, "T0h scaled norm = the hand value");
+   // the gap rows (Pa) carry the l2 norm; the scaled norm weighs every row
+   // by its own unknown
+   Check(out[0] > 1e3 && out[1] > 0.0, "T0h the l2 norm is the gap rows' size here (the rows differ in units)");
+   // a non-finite entry on one rank: infinity on all
+   VecGetArray(F, &ff);
+   if (lo == 0 && n > 0) { ff[0] = std::numeric_limits<double>::quiet_NaN(); }
+   VecRestoreArray(F, &ff);
+   MFEM_VERIFY(f.GuessNorms(X, F, h, out) == PETSC_SUCCESS, "GuessNorms");
+   Check(std::isinf(out[0]) && std::isinf(out[1]), "T0h a non-finite residual: both norms are infinity");
+   VecDestroy(&F);
+   VecDestroy(&X);
+}
+
+// T0i: a load switched on and off in one step (the dense output of the last
+// step says nothing about the next: the situation after an event).  The
+// safeguard may not fail more stage solves than the plain extrapolation, and
+// all three guesses reach the same final state.
+void TestT0i()
+{
+   Say("T0i: abrupt load: failed stage solves by stage guess");
+   const RunOut re = ChainRun(MPI_COMM_WORLD, nullptr, "extrapolate", "", true);
+   const RunOut rp = ChainRun(MPI_COMM_WORLD, nullptr, "previous", "", true);
+   double scale = 0.0;
+   for (real_t x : rp.final_all) { scale = std::max(scale, std::abs(static_cast<double>(x))); }
+   Say("    extrapolate: " + Summary(re));
+   Say("    previous:    " + Summary(rp));
+   for (const char *norm : {"l2", "scaled"})
+   {
+      const RunOut rs = ChainRun(MPI_COMM_WORLD, nullptr, "safeguarded", norm, true);
+      double maxdiff = 0.0;
+      for (size_t i = 0; i < rs.final_all.size() && i < rp.final_all.size(); i++)
+      {
+         maxdiff = std::max(maxdiff, std::abs(static_cast<double>(rs.final_all[i] - rp.final_all[i])));
+      }
+      const std::string w = std::string("T0i ") + norm + ": ";
+      Say("    safeguarded " + std::string(norm) + ": " + Summary(rs) + "; moved back " +
+          std::to_string(rs.counts.guess_prev) + " of " +
+          std::to_string(rs.counts.guess_prev + rs.counts.guess_extrap) +
+          "; max |state - previous| " + Fmt(maxdiff, 3));
+      Check(rs.reason == TS_CONVERGED_TIME && AllFinite(rs.final_all), w + "reaches T, finite");
+      Check(rs.snes_fails <= re.snes_fails,
+            w + "failed stage solves " + std::to_string(rs.snes_fails) + " <= extrapolate's " +
+            std::to_string(re.snes_fails));
+      Check(rs.counts.guess_prev > 0, w + "some guesses are moved back to the stage before");
+      Check(maxdiff <= 1e-3 * scale, w + "final state within 1e-3 of the previous-guess run's");
+   }
 }
 
 } // namespace
@@ -1196,6 +1325,9 @@ int main(int argc, char **argv)
    TestT1d(MPI_COMM_WORLD);
    TestT1e(MPI_COMM_WORLD);
    TestT0c();
+   TestT0g();
+   TestT0h(MPI_COMM_WORLD);
+   TestT0i();
 
    Say(fails ? "test_qd_esdirk_points: " + std::to_string(fails) + " FAILED" :
        "test_qd_esdirk_points: all PASSED");

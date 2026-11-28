@@ -251,6 +251,9 @@ struct QDImplicitSettings
    std::string stage_guess = "previous";   ///< where a stage's Newton starts: "previous"
                                       ///< (the stage before) or "extrapolate" (the last
                                       ///< step's dense output, SetupTS)
+   std::string guess_norm = "l2";     ///< stage_guess = "safeguarded": the residual norm
+                                      ///< that picks the guess, "l2" (plain 2-norm) or
+                                      ///< "scaled" (GuessNorms_; plan rev 2, F4)
    real_t atol = 1e-7;                ///< the TS's absolute tolerance
    real_t rtol = 0.0;                 ///< the TS's relative tolerance
 };
@@ -298,7 +301,10 @@ public:
       long residuals = 0, jacobians = 0, factors = 0, slope_solves = 0;
       long branch_changes = 0;   ///< Jacobian evaluations whose branch set moved
       long columns = 0;          ///< gap columns fetched
-      long dropped = 0;          ///< gap columns released after a failed Newton solve
+      long guess_extrap = 0;     ///< safeguarded: stages started from the extrapolated guess
+      long guess_prev = 0;       ///< safeguarded: stages moved back to the stage before
+      long guess_same = 0;       ///< safeguarded: PETSc gave the stage before itself
+      long guess_split = 0;      ///< safeguarded: the two norms chose differently
       long newton_its = 0, newton_solves = 0, newton_fails = 0;
       long clipped_its = 0;      ///< Newton iterations whose psi change moved > 10%
       long plain_applies = 0;    ///< newton_local: updates that fell back to F (not expected)
@@ -327,9 +333,12 @@ public:
                   << S_.jacobian_reuse << "\" (step, stage or iteration)");
       MFEM_VERIFY(S_.dense_lu == "serial" || S_.dense_lu == "shared",
                   "QDImplicitFault: dense_lu \"" << S_.dense_lu << "\" (serial or shared)");
-      MFEM_VERIFY(S_.stage_guess == "previous" || S_.stage_guess == "extrapolate",
+      MFEM_VERIFY(S_.stage_guess == "previous" || S_.stage_guess == "extrapolate" ||
+                  S_.stage_guess == "safeguarded",
                   "QDImplicitFault: stage_guess \"" << S_.stage_guess
-                  << "\" (previous or extrapolate)");
+                  << "\" (previous, extrapolate or safeguarded)");
+      MFEM_VERIFY(S_.guess_norm == "l2" || S_.guess_norm == "scaled",
+                  "QDImplicitFault: guess_norm \"" << S_.guess_norm << "\" (l2 or scaled)");
       MFEM_VERIFY(S_.dense_lu == "serial" || ParDenseLU::Available(),
                   "QDImplicitFault: dense_lu = \"shared\" needs ScaLAPACK (a build with "
                   "MFEM_USE_MUMPS, double precision)");
@@ -369,6 +378,7 @@ public:
    QDImplicitFault &operator=(const QDImplicitFault &) = delete;
    ~QDImplicitFault()
    {
+      if (guess_F_) { VecDestroy(&guess_F_); }
       if (J_) { MatDestroy(&J_); }
    }
 
@@ -381,10 +391,6 @@ public:
    const Counts &GetCounts() const { return counts_; }
    /// Gap columns held now (each 2 N values on every rank).
    long CachedColumns() const { return static_cast<long>(cols_t_.size()); }
-   /// What a failed Newton solve does to the gap-column cache (public for
-   /// the tests): release the columns fetched since the last converged solve,
-   /// the consistent start or EnsureColumn.  Collective.
-   void ReleaseUnacceptedColumns() { ReleaseFailedColumns_(); }
    void ResetCounts() { counts_ = Counts(); }
    /// The column of global point l is cached.
    bool HasColumn(int l) const { return slot_[l] >= 0; }
@@ -402,7 +408,6 @@ public:
    {
       MFEM_VERIFY(0 <= l && l < P_.N, "QDImplicitFault::EnsureColumn: point " << l);
       if (slot_[l] < 0) { FetchColumn_(l); }
-      keep_ = cols_t_.size();   // a state's column: never released
    }
 
    /// Slip rate, tractions and branch at the owned points of state U at
@@ -875,7 +880,6 @@ public:
          }
          if (open == prev) { break; }
          for (int j = 0; j < N; j++) { if (open[j] && slot_[j] < 0) { FetchColumn_(j); } }
-         keep_ = cols_t_.size();   // the consistent start's columns: never released
          std::vector<int> O;
          for (int j = 0; j < N; j++) { if (open[j]) { O.push_back(j); } }
          const int m = static_cast<int>(O.size());
@@ -957,7 +961,102 @@ public:
       PetscCall(PCSetType(pc, PCSHELL));
       PetscCall(PCShellSetContext(pc, this));
       PetscCall(PCShellSetApply(pc, &QDImplicitFault::PCApply_));
-      if (S_.stage_guess == "extrapolate") { PetscCall(StageGuessExtrapolate_(ts)); }
+      if (S_.stage_guess == "extrapolate" || S_.stage_guess == "safeguarded")
+      {
+         PetscCall(StageGuessExtrapolate_(ts));
+      }
+      if (S_.stage_guess == "safeguarded")
+      {
+         guess_ts_ = ts;
+         PetscCall(SNESSetComputeInitialGuess(snes, &QDImplicitFault::SafeguardGuess_, this));
+      }
+      PetscFunctionReturn(PETSC_SUCCESS);
+   }
+
+   /// stage_guess = "safeguarded" (general-fix plan rev 2, part A): before a
+   /// stage's Newton starts, compare the residual at the extrapolated guess
+   /// PETSc put in X with the residual at the guess PETSc would use without
+   /// extrapolation (the stage before, Y[i-1]; the step's start state for
+   /// the first stage), and start from the smaller one.  Why: after an event
+   /// the dense output extended over a step up to 4 times the last put most
+   /// of the fault in tension and the stage solve diverged at every step
+   /// (H5 +V, Mac run of d5c19110: 200 of 200 steps; 7 with "previous").
+   /// A non-finite residual counts as infinity.  SNES evaluates the residual
+   /// at the chosen X again when it starts, so the cached residual belongs
+   /// to the iterate Newton starts from.  Collective.
+   static PetscErrorCode SafeguardGuess_(SNES snes, Vec X, void *ctx)
+   {
+      PetscFunctionBeginUser;
+      QDImplicitFault *self = static_cast<QDImplicitFault *>(ctx);
+      TS ts = self->guess_ts_;
+      PetscInt ns = 0;
+      Vec *Y = nullptr;
+      PetscCall(TSGetStages(ts, &ns, &Y));
+      PetscInt i = -1;
+      for (PetscInt k = 0; k < ns; k++) { if (Y[k] == X) { i = k; break; } }
+      if (i < 0) { PetscFunctionReturn(PETSC_SUCCESS); }   // not a stage vector: leave it
+      Vec Xp = nullptr;
+      if (i > 0) { Xp = Y[i - 1]; }
+      else { PetscCall(TSGetSolution(ts, &Xp)); }
+      PetscBool same = PETSC_FALSE;
+      PetscCall(VecEqual(X, Xp, &same));
+      if (same) { self->counts_.guess_same++; PetscFunctionReturn(PETSC_SUCCESS); }
+      if (!self->guess_F_) { PetscCall(VecDuplicate(X, &self->guess_F_)); }
+      PetscReal h = 0.0;
+      PetscCall(TSGetTimeStep(ts, &h));
+      double ne[2], np[2];   // {l2, scaled}
+      PetscCall(SNESComputeFunction(snes, Xp, self->guess_F_));
+      PetscCall(self->GuessNorms_(Xp, self->guess_F_, h, np));
+      PetscCall(SNESComputeFunction(snes, X, self->guess_F_));
+      PetscCall(self->GuessNorms_(X, self->guess_F_, h, ne));
+      const int w = (self->S_.guess_norm == "scaled") ? 1 : 0;
+      const bool keep[2] = {ne[0] <= np[0], ne[1] <= np[1]};
+      if (keep[0] != keep[1]) { self->counts_.guess_split++; }
+      if (keep[w]) { self->counts_.guess_extrap++; }
+      else
+      {
+         self->counts_.guess_prev++;
+         PetscCall(VecCopy(Xp, X));
+      }
+      PetscFunctionReturn(PETSC_SUCCESS);
+   }
+
+   /// GuessNorms_ for the tests.
+   PetscErrorCode GuessNorms(Vec X, Vec F, PetscReal h, double out[2]) { return GuessNorms_(X, F, h, out); }
+
+   /// The two norms of a stage residual F at X (step h), max over ranks:
+   /// out[0] the plain 2-norm; out[1] the scaled norm of plan rev 2: each
+   /// row as the change of its own unknown (slip and psi rows: F h; gap
+   /// rows: F over the point's own normal stiffness per unit gap, 1 without
+   /// a column) over atol + rtol |x|, maximum.  Non-finite: infinity.
+   PetscErrorCode GuessNorms_(Vec X, Vec F, PetscReal h, double out[2])
+   {
+      PetscFunctionBeginUser;
+      const PetscScalar *x, *f;
+      PetscCall(VecGetArrayRead(X, &x));
+      PetscCall(VecGetArrayRead(F, &f));
+      double s2 = 0.0, sc = 0.0;
+      bool finite = true;
+      for (int o = 0; o < P_.n; o++)
+      {
+         for (int c = 0; c < kPer; c++)
+         {
+            const double fi = static_cast<double>(PetscRealPart(f[kPer * o + c]));
+            const double xi = std::abs(static_cast<double>(PetscRealPart(x[kPer * o + c])));
+            if (!std::isfinite(fi)) { finite = false; continue; }
+            s2 += fi * fi;
+            const double e = (c == 2) ? fi / GammaOr1_(P_.lo + o) : fi * static_cast<double>(h);
+            sc = std::max(sc, std::abs(e) / (S_.atol + S_.rtol * xi));
+         }
+      }
+      PetscCall(VecRestoreArrayRead(F, &f));
+      PetscCall(VecRestoreArrayRead(X, &x));
+      double in[3] = {s2, sc, finite ? 0.0 : 1.0}, all[3];
+      PetscCallMPI(MPI_Allreduce(&in[0], &all[0], 1, MPI_DOUBLE, MPI_SUM, comm_));
+      PetscCallMPI(MPI_Allreduce(&in[1], &all[1], 2, MPI_DOUBLE, MPI_MAX, comm_));
+      const double inf = std::numeric_limits<double>::infinity();
+      out[0] = (all[2] > 0.0) ? inf : std::sqrt(all[0]);
+      out[1] = (all[2] > 0.0) ? inf : all[1];
       PetscFunctionReturn(PETSC_SUCCESS);
    }
 
@@ -1088,38 +1187,9 @@ private:
       MFEM_VERIFY(cs[l] > 0.0, "QDImplicitFault: gap column of point " << l << ": its own "
                   "normal stress per unit opening is " << cs[l] << " Pa/m (must be > 0)");
       slot_[l] = static_cast<int>(cols_t_.size());
-      col_point_.push_back(l);
       cols_t_.push_back(std::move(ct));
       cols_s_.push_back(std::move(cs));
       counts_.columns++;
-   }
-
-   /// A Newton solve failed: release the gap columns fetched since the last
-   /// converged solve (or the consistent start, or EnsureColumn).  Before
-   /// this, every point that any failed iterate put on the open branch kept
-   /// its column for good (2 N values on every rank); after +V's event-1
-   /// hand-back every step's first trial failed and the cache filled the
-   /// node (Vista 1167994, 1170201, 1171010).  A later solve fetches a column
-   /// again when it needs it.  Accepted steps are unchanged.  If the factor
-   /// used a released column, it is dropped (refactor at the next Jacobian).
-   /// Collective in effect: every rank holds the same list.
-   void ReleaseFailedColumns_()
-   {
-      if (cols_t_.size() <= keep_) { return; }
-      bool factor_used = false;
-      for (size_t k = keep_; k < cols_t_.size(); k++)
-      {
-         const int l = col_point_[k];
-         slot_[l] = -1;
-         if (have_factor_ && l < static_cast<int>(fa_.open.size()) && fa_.open[l]) { factor_used = true; }
-      }
-      counts_.dropped += static_cast<long>(cols_t_.size() - keep_);
-      cols_t_.resize(keep_);
-      cols_s_.resize(keep_);
-      col_point_.resize(keep_);
-      cols_t_.shrink_to_fit();
-      cols_s_.shrink_to_fit();
-      if (factor_used) { DropFactor(); }
    }
 
    /// Assemble the reduced matrix from ev_ and factor it.
@@ -1369,23 +1439,9 @@ private:
       PetscFunctionReturn(PETSC_SUCCESS);
    }
 
-   /// The Newton test, then the gap-column cache: a converged solve's
-   /// columns are kept, a failed solve's are released
-   /// (ReleaseFailedColumns_).  Collective.
+   /// The Newton test (header).  Collective.
    static PetscErrorCode Converged_(SNES snes, PetscInt it, PetscReal xnorm, PetscReal gnorm,
                                     PetscReal fnorm, SNESConvergedReason *reason, void *ctx)
-   {
-      PetscFunctionBeginUser;
-      PetscCall(NewtonTest_(snes, it, xnorm, gnorm, fnorm, reason, ctx));
-      QDImplicitFault *self = static_cast<QDImplicitFault *>(ctx);
-      if (*reason > 0) { self->keep_ = self->cols_t_.size(); }
-      else if (*reason < 0) { self->ReleaseFailedColumns_(); }
-      PetscFunctionReturn(PETSC_SUCCESS);
-   }
-
-   /// The Newton test (header).  Collective.
-   static PetscErrorCode NewtonTest_(SNES snes, PetscInt it, PetscReal xnorm, PetscReal gnorm,
-                                     PetscReal fnorm, SNESConvergedReason *reason, void *ctx)
    {
       PetscFunctionBeginUser;
       QDImplicitFault *self = static_cast<QDImplicitFault *>(ctx);
@@ -1491,8 +1547,8 @@ private:
    std::vector<real_t> delta_all_, g_all_;
    std::vector<int> slot_;                       ///< global point -> column slot
    std::vector<std::vector<real_t>> cols_t_, cols_s_;
-   std::vector<int> col_point_;   ///< the point of each cached column
-   size_t keep_ = 0;              ///< columns [0, keep_) belong to accepted states
+   TS guess_ts_ = nullptr;        ///< stage_guess = "safeguarded": the TS of SetupTS
+   Vec guess_F_ = nullptr;        ///< its work vector
    std::vector<char> res_branch_;                ///< owned: open at the last residual
    std::vector<real_t> res_U_;                   ///< owned: the last residual's U
    long res_serial_ = 0, loc_serial_ = -1;       ///< residuals so far; at the last Jacobian

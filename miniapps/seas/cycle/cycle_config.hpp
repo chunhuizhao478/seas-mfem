@@ -487,7 +487,8 @@ struct QDConfig
    std::string jacobian_reuse = "step";   ///< "step", "stage" or "iteration"
    bool newton_local = true;              ///< Newton on the point stage equations
    std::string dense_lu = "serial";       ///< "serial" or "shared" (ScaLAPACK)
-   std::string stage_guess = "previous";  ///< "previous" or "extrapolate"
+   std::string stage_guess = "previous";  ///< "previous", "extrapolate" or "safeguarded"
+   std::string guess_norm = "l2";         ///< safeguarded: "l2" or "scaled"
    bool Esdirk() const { return integrator == "esdirk"; }
    QDGreenDeck green;
 };
@@ -1217,7 +1218,7 @@ inline CycleConfig CycleConfig::Load(const std::string &deck)
                                "operators", "green", "exact_retry", "integrator",
                                "esdirk_type", "newton_tol", "newton_max_it",
                                "jacobian_reuse", "newton_local", "dense_lu",
-                               "stage_guess"});
+                               "stage_guess", "guess_norm"});
       c.qd.solver = Str(q, "cycle.qd", "solver", c.qd.solver);
       c.qd.blr_tol = Real(q, "cycle.qd", "blr_tol", c.qd.blr_tol);
       c.qd.petsc_options = Str(q, "cycle.qd", "petsc_options", c.qd.petsc_options);
@@ -1230,7 +1231,7 @@ inline CycleConfig CycleConfig::Load(const std::string &deck)
                   "[cycle.qd].integrator = \"" << c.qd.integrator << "\"; use \"dp5\" "
                   "(the explicit RK of petsc_options) or \"esdirk\" (option I)");
       for (const char *k : {"esdirk_type", "newton_tol", "newton_max_it", "jacobian_reuse",
-                            "newton_local", "dense_lu", "stage_guess"})
+                            "newton_local", "dense_lu", "stage_guess", "guess_norm"})
       {
          MFEM_VERIFY(c.qd.Esdirk() || !q.contains(k), "[cycle.qd]." << k << " needs "
                      "[cycle.qd].integrator = \"esdirk\"");
@@ -1242,6 +1243,11 @@ inline CycleConfig CycleConfig::Load(const std::string &deck)
       c.qd.newton_local = Bool(q, "cycle.qd", "newton_local", c.qd.newton_local);
       c.qd.dense_lu = Str(q, "cycle.qd", "dense_lu", c.qd.dense_lu);
       c.qd.stage_guess = Str(q, "cycle.qd", "stage_guess", c.qd.stage_guess);
+      c.qd.guess_norm = Str(q, "cycle.qd", "guess_norm", c.qd.guess_norm);
+      MFEM_VERIFY(c.qd.guess_norm == "l2" || c.qd.guess_norm == "scaled",
+                  "[cycle.qd].guess_norm = \"" << c.qd.guess_norm << "\"; use \"l2\" or \"scaled\"");
+      MFEM_VERIFY(!q.contains("guess_norm") || c.qd.stage_guess == "safeguarded",
+                  "[cycle.qd].guess_norm needs stage_guess = \"safeguarded\"");
       if (q.contains("green"))
       {
          const std::string sec = "cycle.qd.green";
@@ -1307,9 +1313,10 @@ inline CycleConfig CycleConfig::Load(const std::string &deck)
       MFEM_VERIFY(c.qd.dense_lu == "serial" || c.qd.dense_lu == "shared",
                   "[cycle.qd].dense_lu = \"" << c.qd.dense_lu << "\"; use \"serial\" or "
                   "\"shared\"");
-      MFEM_VERIFY(c.qd.stage_guess == "previous" || c.qd.stage_guess == "extrapolate",
+      MFEM_VERIFY(c.qd.stage_guess == "previous" || c.qd.stage_guess == "extrapolate" ||
+                  c.qd.stage_guess == "safeguarded",
                   "[cycle.qd].stage_guess = \"" << c.qd.stage_guess << "\"; use "
-                  "\"previous\" or \"extrapolate\"");
+                  "\"previous\", \"extrapolate\" or \"safeguarded\"");
    }
 
    if (cy.contains("switch"))
