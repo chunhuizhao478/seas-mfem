@@ -26,7 +26,7 @@ LIBS_PFF = $(MFEM_LIBS)
 # -----------------------------------------------------------------------------
 UNIT_TESTS = test_phase_field_functions test_strain_split test_poro_damage \
              test_pulse_load test_config test_explicit_operator test_damage_step \
-             test_pore_pressure
+             test_pore_pressure test_bound_constrained_qp
 UNIT_BINS = $(addprefix tests/unit/,$(UNIT_TESTS))
 
 HEADERS = $(wildcard common/*.hpp config/*.hpp constitutive/*.hpp phasefield/*.hpp \

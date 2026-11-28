@@ -13,7 +13,8 @@
 //   with the active set unchanged from the previous iterate, or on two
 //   consecutive iterates
 //   step: solve A_II dx_I = -r_I (dx_A = 0) with PCG + BoomerAMG,
-//         x <- P(x + s dx), s halved until the energy decreases.
+//         x <- P(x + s dx), s halved until the energy decreases (the
+//         change evaluated from the increment, see Solve).
 //
 // The norms are of the inactive residual (the reduced-space residual PETSc
 // monitors).  Errors are reported, never silently accepted: Solve returns
@@ -70,7 +71,7 @@ public:
       MPI_Comm comm = A.GetComm();
       const int n = x.Size();
       for (int i = 0; i < n; i++) { x(i) = std::min(std::max(x(i), lo(i)), hi(i)); }
-      Vector r(n), dx(n), xt(n), rhs(n);
+      Vector r(n), dx(n), xt(n), rhs(n), dxs(n), Adxs(n);
       Array<int> active, prev_active;
       st = Stats();
       bool prev_tol_met = false;
@@ -139,7 +140,14 @@ public:
          st.linear_iterations += cg.GetNumIterations();
          st.history.back().cg_its = cg.GetNumIterations();
 
-         // Projected step with energy backtracking.
+         // Projected step with energy backtracking.  The energy change is
+         // evaluated from the increment, dE = dx_s'r + 1/2 dx_s'A dx_s with
+         // dx_s = P(x + s dx) - x and r = A x - b (exact for the quadratic),
+         // not as E(x_s) - E(x): near convergence dE ~ |r_I|^2 / A_ii is far
+         // below the round-off of E summed over millions of dofs, so the
+         // difference of two energies cannot see the decrease and the search
+         // halves s to nothing (Vista 1173071 / 1176232, cube eta 0.60, step
+         // 29783: |r_I| stuck at 3.9e-10 with s = 2^-29 for 190 iterates).
          const real_t e0 = Energy(A, b, x);
          real_t s = 1.0;
          bool accepted = false;
@@ -148,8 +156,11 @@ public:
             for (int i = 0; i < n; i++)
             {
                xt(i) = std::min(std::max(x(i) + s * dx(i), lo(i)), hi(i));
+               dxs(i) = xt(i) - x(i);
             }
-            if (Energy(A, b, xt) <= e0 + 1e-14 * std::abs(e0)) { accepted = true; break; }
+            A.Mult(dxs, Adxs);
+            const real_t dE = InnerProduct(comm, dxs, r) + 0.5 * InnerProduct(comm, dxs, Adxs);
+            if (dE <= 1e-14 * std::abs(e0)) { accepted = true; break; }
             s *= 0.5;
          }
          if (!accepted)
