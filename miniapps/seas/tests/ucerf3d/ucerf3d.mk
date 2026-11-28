@@ -25,7 +25,7 @@ seas_test_qd_pcg: $(TEST_QD_PCG_OBJ) $(CYCLE_LINK_OBJS)
 
 UQ1_ORDERS ?= 1
 UQ1_NPS ?= 1
-UQ2_REFUSALS = 1:pcg_rel_tol needs [cycle.qd].solver = "pcg"|2:pcg_rel_tol must lie in (0, 1)|3:pcg_max_it must be >= 1|4:pcg_amg_strength must lie in (0, 1)|5:pcg_smoother must be "default" or "l1_jacobi"|6:solver must be "mumps", "mumps_blr" or "pcg"|7:function is a direct-solver build; use one or the other|8:needs a symmetric positive definite K|9:QD PCG: no convergence in 2 iterations|10:pcg_preconditioner must be "amg" or "aux_h1"|11:pcg_amg_strength needs [cycle.qd].pcg_preconditioner
+UQ2_REFUSALS = 1:pcg_rel_tol needs [cycle.qd].solver = "pcg"|2:pcg_rel_tol must lie in (0, 1)|3:pcg_max_it must be >= 1|4:pcg_amg_strength must lie in (0, 1)|5:pcg_smoother must be "default" or "l1_jacobi"|6:solver must be "mumps", "mumps_blr" or "pcg"|7:function is a direct-solver build; use one or the other|8:needs a symmetric positive definite K|9:QD PCG: no convergence in 2 iterations|10:pcg_preconditioner must be "amg" or "aux_h1"|11:pcg_amg_strength needs [cycle.qd].pcg_preconditioner|12:pcg_guess needs [cycle.qd].solver = "pcg"|13:pcg_guess must be "zero", "last" or "projection"|14:pcg_guess_vectors needs [cycle.qd].pcg_guess = "projection"|15:pcg_guess_vectors must be >= 1
 test-qd-pcg: seas_test_qd_pcg
 	@for p in $(UQ1_ORDERS); do for n in $(UQ1_NPS); do \
 	   $(MFEM_MPIEXEC) $(MFEM_MPIEXEC_NP) $$n ./seas_test_qd_pcg --order $$p || exit 1; \
@@ -38,6 +38,34 @@ test-qd-pcg: seas_test_qd_pcg
 	done
 
 .PHONY: test-qd-pcg
+
+# Q1.2 (plan rev5 U-Q3): the initial guess of the PCG solve.  A QD run on
+# T-bend with a patch at 1e-3 m/s (T-bend_qd_patch.toml) records 50
+# right-hand sides; they are solved again with each guess (zero, last,
+# projection), then the run is repeated with each guess through the deck
+# keys (4 ranks, about 10 minutes).  Then a short sequence of the slow-creep
+# deck (T-bend_loading_A.toml) on 2 ranks.
+#   make -f tests/ucerf3d/ucerf3d.mk test-qd-guess UQ3_VECTORS="4 8 16"
+TEST_QD_GUESS_SRC = tests/ucerf3d/test_qd_guess.cpp
+TEST_QD_GUESS_OBJ = $(TEST_QD_GUESS_SRC:.cpp=.o)
+$(TEST_QD_GUESS_OBJ): %.o: $(SRC)%.cpp solver/qd_linear_solver.hpp $(CYCLE_HEADERS) \
+                      $(CYCLE_STAMP) $(CYCLE_SHARED_HEADERS) $(MFEM_LIB_FILE) $(CONFIG_MK)
+	@mkdir -p $(@D)
+	$(MFEM_CXX) $(CYCLE_CXXFLAGS) -c $< -o $@
+
+seas_test_qd_guess: $(TEST_QD_GUESS_OBJ) $(CYCLE_LINK_OBJS)
+	$(MFEM_CXX) $(MFEM_LINK_FLAGS) -o $@ $(TEST_QD_GUESS_OBJ) $(CYCLE_LINK_OBJS) $(CYCLE_LIBS)
+	$(SEAS_POST_LINK_DEDUP_RPATH)
+
+UQ3_NP ?= 4
+UQ3_VECTORS ?= 8
+UQ3_RUN = OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 $(MFEM_MPIEXEC) $(MFEM_MPIEXEC_NP)
+test-qd-guess: seas_test_qd_guess
+	$(UQ3_RUN) $(UQ3_NP) ./seas_test_qd_guess --vectors "$(UQ3_VECTORS)"
+	$(UQ3_RUN) 2 ./seas_test_qd_guess --deck tests/ucerf3d/configs/T-bend_loading_A.toml \
+	   --steps 2 --nseq 12 --vectors "$(UQ3_VECTORS)" --no-rerun
+
+.PHONY: test-qd-guess
 
 # P1.1 (plan rev5 U-N1, U-N2; Chunhui Zhao, 2026-11-25: "start P1"): the
 # averaged vertex normals on 3-D fault surfaces on 1, 2 and 4 ranks, the

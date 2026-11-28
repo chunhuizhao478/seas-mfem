@@ -108,9 +108,13 @@
 //                   pcg_rel_tol [1e-10], pcg_max_it [1000],
 //                   pcg_preconditioner ["amg" | "aux_h1"],
 //                   pcg_amg_strength [0.8] ("amg" only), pcg_smoother
-//                   ["default" | "l1_jacobi"] (the pcg_* keys need solver =
-//                   "pcg"; solver/qd_linear_solver.hpp, plan rev5 Q1.1, not
-//                   with [cycle.qd.green]),
+//                   ["default" | "l1_jacobi"], pcg_guess ["zero" | "last" |
+//                   "projection"] (where a solve starts: x = 0, the last
+//                   solution, or the projection of the right-hand side on
+//                   the last pcg_guess_vectors [8] corrections; plan rev5
+//                   Q1.2; pcg_guess_vectors needs "projection") (the pcg_*
+//                   keys need solver = "pcg"; solver/qd_linear_solver.hpp,
+//                   plan rev5 Q1.1, not with [cycle.qd.green]),
 //                   petsc_options (PETSc TS options file; it must pick an RK
 //                   tableau with the FSAL property, see qd_phase.hpp),
 //                   ts_atol, ts_rtol,
@@ -493,6 +497,13 @@ struct QDConfig
    std::string pcg_preconditioner = "amg";
    real_t pcg_amg_strength = 0.8;
    std::string pcg_smoother = "default";
+   /// solver = "pcg" only (plan rev5, Q1.2): where a PCG solve starts.
+   /// "zero" (the Q1.1 path), "last" (the last solution) or "projection"
+   /// (the K-orthogonal projection of the right-hand side on the last
+   /// pcg_guess_vectors corrections).  Every choice stops at the same
+   /// residual, pcg_rel_tol times the norm of the right-hand side.
+   std::string pcg_guess = "zero";
+   int pcg_guess_vectors = 8;
    /// MUMPS-BLR tolerance.  1e-12 is the operator's default, and the value
    /// seas_bp5_full's BLR runs use: its --blr-tol default of 1e-10 is passed
    /// to SetBLRTol only when it differs from 1e-10.
@@ -1251,10 +1262,11 @@ inline CycleConfig CycleConfig::Load(const std::string &deck)
                                "jacobian_reuse", "newton_local", "dense_lu",
                                "stage_guess", "pcg_rel_tol", "pcg_max_it",
                                "pcg_preconditioner", "pcg_amg_strength",
-                               "pcg_smoother"});
+                               "pcg_smoother", "pcg_guess", "pcg_guess_vectors"});
       c.qd.solver = Str(q, "cycle.qd", "solver", c.qd.solver);
       for (const char *k : {"pcg_rel_tol", "pcg_max_it", "pcg_preconditioner",
-                            "pcg_amg_strength", "pcg_smoother"})
+                            "pcg_amg_strength", "pcg_smoother", "pcg_guess",
+                            "pcg_guess_vectors"})
       {
          MFEM_VERIFY(c.qd.solver == "pcg" || !q.contains(k), "[cycle.qd]." << k
                      << " needs [cycle.qd].solver = \"pcg\"");
@@ -1269,6 +1281,12 @@ inline CycleConfig CycleConfig::Load(const std::string &deck)
       c.qd.pcg_amg_strength = Real(q, "cycle.qd", "pcg_amg_strength",
                                    c.qd.pcg_amg_strength);
       c.qd.pcg_smoother = Str(q, "cycle.qd", "pcg_smoother", c.qd.pcg_smoother);
+      c.qd.pcg_guess = Str(q, "cycle.qd", "pcg_guess", c.qd.pcg_guess);
+      MFEM_VERIFY(c.qd.pcg_guess == "projection" || !q.contains("pcg_guess_vectors"),
+                  "[cycle.qd].pcg_guess_vectors needs [cycle.qd].pcg_guess = "
+                  "\"projection\"");
+      c.qd.pcg_guess_vectors = Int(q, "cycle.qd", "pcg_guess_vectors",
+                                   c.qd.pcg_guess_vectors);
       c.qd.blr_tol = Real(q, "cycle.qd", "blr_tol", c.qd.blr_tol);
       c.qd.petsc_options = Str(q, "cycle.qd", "petsc_options", c.qd.petsc_options);
       c.qd.ts_atol = Real(q, "cycle.qd", "ts_atol", c.qd.ts_atol);
@@ -1339,6 +1357,13 @@ inline CycleConfig CycleConfig::Load(const std::string &deck)
       MFEM_VERIFY(c.qd.pcg_smoother == "default" || c.qd.pcg_smoother == "l1_jacobi",
                   "[cycle.qd].pcg_smoother must be \"default\" or "
                   "\"l1_jacobi\", got \"" << c.qd.pcg_smoother << "\"");
+      MFEM_VERIFY(c.qd.pcg_guess == "zero" || c.qd.pcg_guess == "last"
+                  || c.qd.pcg_guess == "projection",
+                  "[cycle.qd].pcg_guess must be \"zero\", \"last\" or "
+                  "\"projection\", got \"" << c.qd.pcg_guess << "\"");
+      MFEM_VERIFY(c.qd.pcg_guess_vectors >= 1,
+                  "[cycle.qd].pcg_guess_vectors must be >= 1, got "
+                  << c.qd.pcg_guess_vectors);
       MFEM_VERIFY(!c.qd.green.enabled, "[cycle.qd] solver = \"pcg\" with "
                   "[cycle.qd.green]: the Green's function is a direct-solver "
                   "build; use one or the other");

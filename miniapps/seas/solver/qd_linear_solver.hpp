@@ -46,6 +46,8 @@
 #include <memory>
 #include <sstream>
 #include <string>
+#include <vector>
+#include <cmath>
 
 namespace mfem
 {
@@ -69,6 +71,16 @@ struct QDPCGConfig
    /// ("amg": hypre relax type 18; "aux_h1": two l1-Jacobi sweeps on K and
    /// relax type 18 in the coarse AMG).
    bool l1_jacobi = false;
+   /// Where a solve starts (plan rev5, Q1.2).  "zero": x = 0 (the Q1.1 path,
+   /// unchanged).  "last": the solution of the solve before.  "projection":
+   /// the K-orthogonal projection of the new right-hand side onto the span
+   /// of the corrections of the last solves (Fischer 1998), at most
+   /// guess_vectors of them; a full basis restarts from the current
+   /// solution.  With a guess the solve still stops at ||r|| <= rel_tol
+   /// ||b|| (the norm of b, not of the first residual), so every guess
+   /// gives the answer to the same tolerance.
+   std::string guess = "zero";
+   int guess_vectors = 8;      ///< "projection" only: basis size M (2 M vectors kept)
 };
 
 /// Two-level auxiliary-space preconditioner for the SIPG matrix K of a DG
@@ -185,15 +197,27 @@ private:
 
 /// PCG on a fixed K, preconditioned by BoomerAMG ("amg") or by
 /// QDAuxH1Preconditioner ("aux_h1", needs the DG space).  Mult starts from
-/// x = 0 and aborts when the solve does not converge within max_it: a stage
-/// with an unconverged displacement would hand the friction solve a wrong
-/// traction.
+/// x = 0 (config.guess = "zero") or from the configured initial guess, and
+/// aborts when the solve does not converge within max_it: a stage with an
+/// unconverged displacement would hand the friction solve a wrong traction.
+///
+/// With a guess x0 (Q1.2) Mult solves K e = b - K x0 from e = 0 and returns
+/// x0 + e:
+///   nb = sqrt(b . B b)                          (one extra preconditioner call)
+///   "last":        x0 = the solution before,  r0 = b - K x0     (one K product)
+///   "projection":  x0 = sum_i (w_i . b) w_i,  r0 = b - sum_i (w_i . b) K w_i
+///   PCG on K e = r0 until sqrt(r . B r) <= rel_tol nb
+///   "projection":  e is made K-orthogonal to the basis (one K product, one
+///                  modified Gram-Schmidt pass), scaled to e . K e = 1 and
+///                  added with K e; a full basis is first replaced by the
+///                  current solution alone.
+/// The basis lives with the solver, so it belongs to one K.
 class QDPCGSolver : public Solver
 {
 public:
    QDPCGSolver(const HypreParMatrix &K, const QDPCGConfig &config,
                ParFiniteElementSpace *dg = nullptr)
-      : Solver(K.Height(), K.Width()), config_(config), cg_(K.GetComm())
+      : Solver(K.Height(), K.Width()), config_(config), K_(K), cg_(K.GetComm())
    {
       MFEM_VERIFY(config.rel_tol > 0.0 && config.rel_tol < 1.0,
                   "QD PCG: rel_tol must lie in (0, 1), got " << config.rel_tol);
@@ -205,6 +229,13 @@ public:
       MFEM_VERIFY(config.preconditioner == "amg" || config.preconditioner == "aux_h1",
                   "QD PCG: preconditioner must be \"amg\" or \"aux_h1\", got \""
                   << config.preconditioner << "\"");
+      MFEM_VERIFY(config.guess == "zero" || config.guess == "last"
+                  || config.guess == "projection",
+                  "QD PCG: guess must be \"zero\", \"last\" or \"projection\", got \""
+                  << config.guess << "\"");
+      MFEM_VERIFY(config.guess_vectors >= 1,
+                  "QD PCG: guess_vectors must be at least 1, got "
+                  << config.guess_vectors);
       if (config.preconditioner == "aux_h1")
       {
          MFEM_VERIFY(dg, "QD PCG: preconditioner \"aux_h1\" needs the DG space");
@@ -240,6 +271,11 @@ public:
 
    void Mult(const Vector &b, Vector &x) const override
    {
+      if (record_ && static_cast<int>(record_->size()) < record_max_)
+      {
+         record_->push_back(b);
+      }
+      if (config_.guess != "zero") { MultWithGuess_(b, x); return; }
       cg_.Mult(b, x);
       last_iterations_ = cg_.GetNumIterations();
       last_rel_norm_ = cg_.GetFinalRelNorm();
@@ -252,19 +288,146 @@ public:
                   << num_solves_ << ")");
    }
 
+   /// Forget the last solution and the projection basis: the next solve
+   /// starts from zero.
+   void ResetGuess()
+   {
+      have_last_ = false;
+      W_.clear();
+      KW_.clear();
+   }
+
+   /// For tests: copy the right-hand side of each of the next solves into
+   /// @a rec until it holds @a max of them (nullptr: stop).
+   void RecordRightHandSides(std::vector<Vector> *rec, int max) const
+   {
+      record_ = rec;
+      record_max_ = max;
+   }
+
    const QDPCGConfig &Config() const { return config_; }
    int LastIterations() const { return last_iterations_; }
    double LastRelNorm() const { return last_rel_norm_; }
+   /// With a guess: sqrt(r0 . B r0) / sqrt(b . B b) of the last solve, the
+   /// part of the right-hand side the guess left over (1 without a guess).
+   double LastGuessRelNorm() const { return last_guess_rel_norm_; }
+   /// "projection": vectors in the basis now.
+   int GuessBasisSize() const { return static_cast<int>(W_.size()); }
    long long TotalIterations() const { return total_iterations_; }
    long long NumSolves() const { return num_solves_; }
    /// "aux_h1": global size of the continuous coarse space (0 for "amg").
    HYPRE_BigInt CoarseSize() const { return coarse_size_; }
 
 private:
+   /// The solve with config_.guess = "last" or "projection" (class comment).
+   void MultWithGuess_(const Vector &b, Vector &x) const
+   {
+      MPI_Comm comm = K_.GetComm();
+      const bool proj = (config_.guess == "projection");
+      const int n = b.Size();
+      z_.SetSize(n);
+      r_.SetSize(n);
+      e_.SetSize(n);
+      num_solves_++;
+      // the reference norm of the stopping test: ||b|| in the norm PCG uses
+      z_ = 0.0;
+      prec_->Mult(b, z_);
+      const double nb2 = InnerProduct(comm, b, z_);
+      MFEM_VERIFY(nb2 >= 0.0 && std::isfinite(nb2),
+                  "QD PCG: b . B b = " << nb2 << " (solve " << num_solves_
+                  << "): the right-hand side is not finite or the "
+                  "preconditioner is not positive definite");
+      if (nb2 == 0.0)
+      {
+         x = 0.0;
+         last_iterations_ = 0;
+         last_rel_norm_ = 0.0;
+         last_guess_rel_norm_ = 0.0;
+         return;
+      }
+      const double nb = std::sqrt(nb2);
+      // the guess x0 and its residual r0
+      x = 0.0;
+      r_ = b;
+      if (proj)
+      {
+         for (size_t i = 0; i < W_.size(); i++)
+         {
+            const double a = InnerProduct(comm, W_[i], b);
+            x.Add(a, W_[i]);
+            r_.Add(-a, KW_[i]);
+         }
+      }
+      else if (have_last_)
+      {
+         x = last_;
+         K_.Mult(x, z_);
+         r_ -= z_;
+      }
+      // K e = r0 from e = 0, to rel_tol ||b||
+      cg_.SetRelTol(0.0);
+      cg_.SetAbsTol(config_.rel_tol * nb);
+      e_ = 0.0;
+      cg_.Mult(r_, e_);
+      last_iterations_ = cg_.GetNumIterations();
+      last_rel_norm_ = cg_.GetFinalNorm() / nb;
+      last_guess_rel_norm_ = cg_.GetInitialNorm() / nb;
+      total_iterations_ += last_iterations_;
+      MFEM_VERIFY(cg_.GetConverged(),
+                  "QD PCG: no convergence in " << config_.max_it
+                  << " iterations (relative residual " << last_rel_norm_
+                  << ", rel_tol " << config_.rel_tol << ", guess \""
+                  << config_.guess << "\" left " << last_guess_rel_norm_
+                  << ", solve " << num_solves_ << ")");
+      x += e_;
+      if (!proj)
+      {
+         last_ = x;
+         have_last_ = true;
+         return;
+      }
+      if (last_iterations_ == 0) { return; }   // e = 0: nothing new
+      // the basis: a full one restarts from the current solution
+      const bool restart = static_cast<int>(W_.size()) >= config_.guess_vectors;
+      if (restart)
+      {
+         W_.clear();
+         KW_.clear();
+         e_ = x;
+      }
+      K_.Mult(e_, z_);
+      const double ke0 = InnerProduct(comm, e_, z_);
+      for (size_t i = 0; i < W_.size(); i++)
+      {
+         const double c = InnerProduct(comm, W_[i], z_);
+         e_.Add(-c, W_[i]);
+         z_.Add(-c, KW_[i]);
+      }
+      const double ke = InnerProduct(comm, e_, z_);
+      // a correction (almost) inside the span adds nothing but round-off
+      if (!(ke0 > 0.0) || !(ke > kGuessDrop * ke0)) { return; }
+      const double s = 1.0 / std::sqrt(ke);
+      e_ *= s;
+      z_ *= s;
+      W_.push_back(e_);
+      KW_.push_back(z_);
+   }
+
+   /// A correction whose e . K e falls below this part of its value before
+   /// the Gram-Schmidt pass is not added to the basis.
+   static constexpr double kGuessDrop = 1e-12;
+
    QDPCGConfig config_;
+   const HypreParMatrix &K_;
    mutable CGSolver cg_;
    std::unique_ptr<Solver> prec_;
    HYPRE_BigInt coarse_size_ = 0;
+   mutable Vector z_, r_, e_, last_;
+   mutable bool have_last_ = false;
+   mutable std::vector<Vector> W_, KW_;   // w_i . K w_j = delta_ij
+   mutable double last_guess_rel_norm_ = 1.0;
+   mutable std::vector<Vector> *record_ = nullptr;   // RecordRightHandSides
+   mutable int record_max_ = 0;
    mutable int last_iterations_ = 0;
    mutable double last_rel_norm_ = 0.0;
    mutable long long total_iterations_ = 0;
@@ -383,7 +546,13 @@ inline std::unique_ptr<Solver> MakeQDLinearSolver(
             o << "PCG + BoomerAMG (strength " << pcg->amg_strength << ", "
               << (pcg->l1_jacobi ? "l1-Jacobi" : "default") << " smoother";
          }
-         o << ", rel_tol " << pcg->rel_tol << ", max_it " << pcg->max_it << ")";
+         o << ", rel_tol " << pcg->rel_tol << ", max_it " << pcg->max_it;
+         if (pcg->guess == "last") { o << ", guess: last solution"; }
+         if (pcg->guess == "projection")
+         {
+            o << ", guess: projection on " << pcg->guess_vectors << " vectors";
+         }
+         o << ")";
          name = o.str();
          break;
       }

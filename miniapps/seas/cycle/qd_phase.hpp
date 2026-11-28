@@ -291,6 +291,8 @@ public:
          pc.preconditioner = cfg.qd.pcg_preconditioner;
          pc.amg_strength = cfg.qd.pcg_amg_strength;
          pc.l1_jacobi = (cfg.qd.pcg_smoother == "l1_jacobi");
+         pc.guess = cfg.qd.pcg_guess;
+         pc.guess_vectors = cfg.qd.pcg_guess_vectors;
          dom_->SetQDPCGConfig(pc);
       }
       if (cfg.penalty_factor != 1.0) { dom_->SetPenaltyFactor(cfg.penalty_factor); }
