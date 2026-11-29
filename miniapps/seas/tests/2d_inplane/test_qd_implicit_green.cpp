@@ -61,6 +61,7 @@ using namespace mfem;
 using namespace mfem::seas;
 using mfem::seas::cycle::QDImplicitFault;
 using mfem::seas::cycle::QDImplicitSettings;
+using mfem::seas::cycle::NodeSharedMatrix;
 using mfem::seas::cycle::PlanarFaultInputs;
 
 namespace
@@ -443,6 +444,8 @@ double VMax(QDImplicitFault &f, double t, const std::vector<real_t> &own)
 
 // ---- G1, G2 ------------------------------------------------------------------------
 
+void TestG2d(Box &B, const PlanarFaultInputs &in, const QDImplicitFault::Problem &P, int p);
+
 void TestG1G2(Box &B, int p)
 {
    MPI_Comm comm = MPI_COMM_WORLD;
@@ -536,6 +539,177 @@ void TestG1G2(Box &B, int p)
       Check(twice, "G2 p = " + std::to_string(p) + ": a second fetch gives the same bits");
       Check(gam_pos, "G2 p = " + std::to_string(p) + ": an opening raises its own sigma "
             "(gamma > 0)");
+   }
+
+   // G2b (general-fix plan rev 2, part B.1, test U3): every gap column at
+   // once by blocked solves (BuildQDOpeningColumns) against gap_column(l),
+   // the single solve of the lazy path, for every l; two block sizes.  The
+   // blocked and the single solves are the same K^-1 on the same right-hand
+   // sides, so they agree to round-off of the solve (not bit for bit).
+   {
+      double scale = 0.0;
+      std::vector<std::vector<real_t>> ct(N), cs(N);
+      for (int l = 0; l < N; l++)
+      {
+         P.gap_column(l, ct[l], cs[l]);
+         for (int j = 0; j < N; j++)
+         {
+            scale = std::max(scale, std::max(std::abs(static_cast<double>(ct[l][j])),
+                                             std::abs(static_cast<double>(cs[l][j]))));
+         }
+      }
+      for (int block : {8, 5})
+      {
+         std::vector<real_t> Ggt, Ggs;
+         B.op->BuildQDOpeningColumns(block, Ggt, Ggs);
+         double dmax = 0.0;
+         bool sized = Ggt.size() == size_t(N) * N && Ggs.size() == size_t(N) * N, gam = true;
+         for (int l = 0; l < N && sized; l++)
+         {
+            for (int j = 0; j < N; j++)
+            {
+               dmax = std::max(dmax, std::abs(static_cast<double>(Ggt[size_t(l) * N + j] - ct[l][j])));
+               dmax = std::max(dmax, std::abs(static_cast<double>(Ggs[size_t(l) * N + j] - cs[l][j])));
+            }
+            gam = gam && Ggs[size_t(l) * N + l] > 0.0;
+         }
+         Say("  G2b p = " + std::to_string(p) + ", block " + std::to_string(block) + ": " +
+             std::to_string(N) + " columns, max |prebuilt - gap_column| " + Fmt(dmax, 3) +
+             " of " + Fmt(scale, 3) + " Pa/m");
+         Check(sized && dmax <= 1e-11 * scale, "G2b p = " + std::to_string(p) + ", block " +
+               std::to_string(block) + ": every prebuilt column = gap_column to 1e-11");
+         Check(gam, "G2b p = " + std::to_string(p) + ", block " + std::to_string(block) +
+               ": every point's own gamma > 0");
+      }
+   }
+
+   // G2c: the open set's unit-opening response from the prebuilt columns
+   // (cycle::PrebuiltUnitOpening, what OpenSetQD gets in prebuilt mode)
+   // against the solve path's QDUnitColumn; anything but one unit opening,
+   // and a solver without prebuilt columns, hand back to the solve path.
+   {
+      QDImplicitFault::Problem Q = P;
+      B.op->BuildQDOpeningColumns(8, Q.Ggt, Q.Ggs);
+      QDImplicitFault fpre(comm, Q, QDImplicitSettings()), flazy(comm, P, QDImplicitSettings());
+      double dmax = 0.0, scale = 0.0;
+      bool took = true, out_zero = true;
+      for (int l : {0, N / 2, N - 1})
+      {
+         Vector e(3 * n), T, Tn, Tp, Tnp;
+         e = 0.0;
+         if (B.first <= l && l < B.first + n) { e(3 * (l - static_cast<int>(B.first)) + 2) = 1.0; }
+         B.op->QDUnitColumn(e, T, &Tn);
+         took = took && PrebuiltUnitOpening(comm, fpre, B.slot, e, Tp, Tnp);
+         if (Tp.Size() != 2 * n || Tnp.Size() != n) { took = false; continue; }
+         double loc[2] = {0.0, 0.0};
+         for (int o = 0; o < n; o++)
+         {
+            loc[0] = std::max(loc[0], std::abs(static_cast<double>(Tp(2 * o + B.slot) - T(2 * o + B.slot))));
+            loc[0] = std::max(loc[0], std::abs(static_cast<double>(Tnp(o) - Tn(o))));
+            loc[1] = std::max(loc[1], std::max(std::abs(static_cast<double>(T(2 * o + B.slot))),
+                                               std::abs(static_cast<double>(Tn(o)))));
+            if (Tp(2 * o + 1 - B.slot) != 0.0) { out_zero = false; }
+         }
+         MPI_Allreduce(MPI_IN_PLACE, loc, 2, MPI_DOUBLE, MPI_MAX, comm);
+         dmax = std::max(dmax, loc[0]);
+         scale = std::max(scale, loc[1]);
+      }
+      Say("  G2c p = " + std::to_string(p) + ": max |prebuilt - QDUnitColumn| " + Fmt(dmax, 3) +
+          " of " + Fmt(scale, 3) + " Pa/m");
+      Check(took && dmax <= 1e-11 * scale && out_zero, "G2c p = " + std::to_string(p) +
+            ": a unit opening's response from the prebuilt columns = QDUnitColumn to 1e-11");
+      Vector e(3 * n), T, Tn;
+      e = 0.0;
+      bool refused = true;
+      // two unit openings (one on each of the first and last owner)
+      if (B.first <= 0 && 0 < B.first + n) { e(3 * (0 - static_cast<int>(B.first)) + 2) = 1.0; }
+      if (B.first <= N - 1 && N - 1 < B.first + n) { e(3 * (N - 1 - static_cast<int>(B.first)) + 2) = 1.0; }
+      refused = refused && !PrebuiltUnitOpening(comm, fpre, B.slot, e, T, Tn);
+      // a slip entry, and an opening that is not 1
+      e = 0.0;
+      if (B.first <= 0 && 0 < B.first + n) { e(B.slot) = 1.0; }
+      refused = refused && !PrebuiltUnitOpening(comm, fpre, B.slot, e, T, Tn);
+      e = 0.0;
+      if (B.first <= 0 && 0 < B.first + n) { e(2) = 0.5; }
+      refused = refused && !PrebuiltUnitOpening(comm, fpre, B.slot, e, T, Tn);
+      // no prebuilt columns
+      e = 0.0;
+      if (B.first <= 0 && 0 < B.first + n) { e(2) = 1.0; }
+      refused = refused && !PrebuiltUnitOpening(comm, flazy, B.slot, e, T, Tn);
+      Check(refused && T.Size() == 0, "G2c p = " + std::to_string(p) + ": two openings, a slip "
+            "entry, a non-unit opening and a lazy solver go back to the solve path");
+   }
+   TestG2d(B, in, P, p);
+}
+
+// ---- G2d ---------------------------------------------------------------------------
+
+// G2d (general-fix plan rev 2, part B.2, test U5): [cycle.qd.green] storage =
+// "shared" on the real operator.  PlanarProblem with the shared flag (on the
+// real nodes and on 2 pretend nodes) against the replicated problem: Gt, Gs
+// and T_D bit for bit (they are copies of the same rows).  The gap columns
+// written by each rank into the node's memory and exchanged (gather = false,
+// SyncCols) against the all-gathered ones, same block size (as in
+// production): bit for bit wherever the solver repeats itself (the
+// all-gathered build is run twice to see; MUMPS on several ranks does not
+// always repeat), and to 1e-11 in any case.
+void TestG2d(Box &B, const PlanarFaultInputs &in, const QDImplicitFault::Problem &P, int p)
+{
+   MPI_Comm comm = MPI_COMM_WORLD;
+   const int N = P.N;
+   auto unit = [&B](const Vector &e, Vector &T, Vector &Tn) { B.op->QDUnitColumn(e, T, &Tn); };
+   std::vector<real_t> Ggt, Ggs, Ggt2, Ggs2;
+   B.op->BuildQDOpeningColumns(8, Ggt, Ggs);
+   B.op->BuildQDOpeningColumns(8, Ggt2, Ggs2);
+   int repeats = (Ggt == Ggt2 && Ggs == Ggs2) ? 1 : 0;
+   MPI_Allreduce(MPI_IN_PLACE, &repeats, 1, MPI_INT, MPI_MIN, comm);
+   double scale = 0.0;
+   for (size_t i = 0; i < Ggt.size(); i++)
+   {
+      scale = std::max(scale, std::max(std::abs(static_cast<double>(Ggt[i])),
+                                       std::abs(static_cast<double>(Ggs[i]))));
+   }
+   for (int nodes : {0, 2})
+   {
+      const std::string w = "G2d p = " + std::to_string(p) + ", " +
+                            (nodes == 0 ? "real nodes" : "2 pretend nodes") + ": ";
+      QDImplicitFault::Problem S = PlanarProblem(comm, *B.op->GetQDGreen(), in, unit, true, nodes);
+      long bad = !(S.sGt && S.sGs && S.Gt.empty() && S.Gs.empty());
+      for (size_t i = 0; i < size_t(N) * N && !bad; i++)
+      {
+         bad += S.sGt->Data()[i] != P.Gt[i];
+         bad += S.sGs->Data()[i] != P.Gs[i];
+      }
+      bad += S.TDt != P.TDt;
+      bad += S.TDs != P.TDs;
+      MPI_Allreduce(MPI_IN_PLACE, &bad, 1, MPI_LONG, MPI_SUM, comm);
+      Check(bad == 0, w + "Gt, Gs and T_D on every rank = the replicated ones, bit for bit");
+
+      auto ggt = std::make_shared<NodeSharedMatrix>(comm, N, nodes);
+      auto ggs = std::make_shared<NodeSharedMatrix>(comm, N, nodes);
+      int lo = 0, n = 0;
+      B.op->BuildQDOpeningColumns(8, ggt->Data(), ggs->Data(), false, lo, n);
+      ggt->SyncCols(lo, n);
+      ggs->SyncCols(lo, n);
+      double dmax = 0.0;
+      for (size_t i = 0; i < size_t(N) * N; i++)
+      {
+         dmax = std::max(dmax, std::abs(static_cast<double>(ggt->Data()[i] - Ggt[i])));
+         dmax = std::max(dmax, std::abs(static_cast<double>(ggs->Data()[i] - Ggs[i])));
+      }
+      dmax = MaxAll(dmax);
+      Say("  " + w + "max |shared - gathered gap columns| " + Fmt(dmax, 3) + " of " +
+          Fmt(scale, 3) + " Pa/m (" + std::to_string(ggt->Nodes()) + " node(s))");
+      Check(lo == static_cast<int>(B.first) && dmax <= 1e-11 * scale,
+            w + "the gap columns on every rank = the gathered ones to 1e-11");
+      Check(!repeats || dmax == 0.0, w + std::string(repeats ? "the solver repeats its bits: "
+            "shared = gathered bit for bit" : "the solver does not repeat its bits here (two "
+            "gathered builds differ): the bit-for-bit check is skipped"));
+      // the solver takes them (its checks pass) and reports prebuilt columns
+      S.sGgt = ggt;
+      S.sGgs = ggs;
+      QDImplicitFault f(comm, S, QDImplicitSettings());
+      Check(f.PrebuiltColumns(), w + "the implicit fault runs on the shared arrays");
    }
 }
 

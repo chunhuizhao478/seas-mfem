@@ -37,6 +37,10 @@
 #      test-qd-esdirk-points (option I's fault system on small dense G's,
 #      with the safeguarded stage guess: T0g, T0h, T0i; general-fix plan
 #      rev 2, so the new mode is tested on Vista's PETSc before any run),
+#      test-qd-implicit-green (the same on the real operator; with T0k of
+#      the points suite and its G2d it runs the per-node shared arrays,
+#      [cycle.qd.green] storage = "shared", on Vista's MPI and Arm cores:
+#      independent review 2026-11-29, M1),
 #      test-sigma-floor (the floor), test-relaxation (sigma_n' relaxation:
 #      the kernels, the update rule, the deck keys, and a restart through a
 #      switch back repeating the run byte for byte), test-tip-zone
@@ -98,7 +102,8 @@ fails=0
 # 3. The 2D tests of the BP3-FD path
 for t in test-2d-deck test-prestress-bp3 test-2d-absorbing test-absorbing-all \
          test-sigma-floor test-relaxation test-tip-zone \
-         test-grid-field-2d test-cycle-hetero test-qd-esdirk-points; do
+         test-grid-field-2d test-cycle-hetero test-qd-esdirk-points \
+         test-qd-implicit-green; do
    s=$(date +%s)
    $MK $t > "$RUNS/$t.log" 2>&1; rc=$?
    echo "$t exit $rc in $(( $(date +%s) - s )) s"

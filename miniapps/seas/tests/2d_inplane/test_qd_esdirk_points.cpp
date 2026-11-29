@@ -60,6 +60,7 @@
 using namespace mfem;
 using mfem::seas::cycle::QDImplicitFault;
 using mfem::seas::cycle::QDImplicitSettings;
+using mfem::seas::cycle::NodeSharedMatrix;
 
 namespace
 {
@@ -975,7 +976,7 @@ void TestT1d(MPI_Comm comm)
 
 RunOut ChainRun(MPI_Comm comm, std::vector<real_t> *open_counts,
                 const std::string &stage_guess = "", const std::string &guess_norm = "",
-                bool abrupt = false)
+                bool abrupt = false, int columns = 0, int shared_nodes = -1)
 {
    const int N = 6;
    const double k = 0.5 * ph.kc(), gam = 2.0 * k, T = 3e8;
@@ -1000,7 +1001,49 @@ RunOut ChainRun(MPI_Comm comm, std::vector<real_t> *open_counts,
    set.newton_tol = newton_tol;
    if (!stage_guess.empty()) { set.stage_guess = stage_guess; }
    if (!guess_norm.empty()) { set.guess_norm = guess_norm; }
+   if (columns == 2)
+   {
+      // prebuilt gap columns (T0j): every point's column from the same
+      // gap_column callback, before the run
+      P.Ggt.resize(size_t(N) * N);
+      P.Ggs.resize(size_t(N) * N);
+      for (int l = 0; l < N; l++)
+      {
+         std::vector<real_t> ct, cs;
+         P.gap_column(l, ct, cs);
+         std::copy(ct.begin(), ct.end(), P.Ggt.begin() + size_t(l) * N);
+         std::copy(cs.begin(), cs.end(), P.Ggs.begin() + size_t(l) * N);
+      }
+   }
+   if (shared_nodes >= 0)
+   {
+      // G and the prebuilt columns held once per node (T0k): each rank writes
+      // what it owns (rows of G, its entries of every gap column), then Sync
+      MFEM_VERIFY(columns == 2, "ChainRun: shared storage is tested with prebuilt columns");
+      auto put = [&](std::vector<real_t> &v, bool rows)
+      {
+         auto m = std::make_shared<NodeSharedMatrix>(comm, N, shared_nodes);
+         for (int r = 0; r < N; r++)
+         {
+            for (int c = 0; c < N; c++)
+            {
+               const int own = rows ? r : c;
+               if (P.lo <= own && own < P.lo + P.n) { m->Data()[size_t(r) * N + c] = v[size_t(r) * N + c]; }
+            }
+         }
+         if (rows) { m->SyncRows(P.lo, P.n); }
+         else { m->SyncCols(P.lo, P.n); }
+         v.clear();
+         return m;
+      };
+      P.sGt = put(P.Gt, true);
+      P.sGs = put(P.Gs, true);
+      P.sGgt = put(P.Ggt, false);
+      P.sGgs = put(P.Ggs, false);
+   }
    QDImplicitFault f(comm, P, set);
+   // lazy path with every column fetched before the run (T0j)
+   if (columns == 1) { for (int l = 0; l < N; l++) { f.EnsureColumn(l); } }
    std::vector<real_t> U0(3 * f.NumOwned());
    for (int o = 0; o < f.NumOwned(); o++) { U0[3 * o + 1] = PsiSS(ph.Vpl); }
    long opened = 0;
@@ -1193,6 +1236,94 @@ void TestT0i()
    }
 }
 
+// T0j: prebuilt gap columns (general-fix plan rev 2, part B.1) on the chain
+// of T0c.  With every column fetched before the run, the lazy path uses the
+// same numbers at every point, so the prebuilt run must repeat it bit for
+// bit, and it fetches nothing.  Against the plain lazy run (a point's gap
+// row is scaled by 1 until its column is fetched) the final state agrees to
+// the solver's tolerance.
+void TestT0j()
+{
+   Say("T0j: prebuilt gap columns on the chain of T0c");
+   const RunOut rl = ChainRun(MPI_COMM_WORLD, nullptr);                        // lazy
+   const RunOut ra = ChainRun(MPI_COMM_WORLD, nullptr, "", "", false, 1);      // lazy, all fetched
+   const RunOut rp = ChainRun(MPI_COMM_WORLD, nullptr, "", "", false, 2);      // prebuilt
+   double scale = 0.0, maxdiff = 0.0;
+   for (real_t x : rl.final_all) { scale = std::max(scale, std::abs(static_cast<double>(x))); }
+   for (size_t i = 0; i < rp.final_all.size() && i < rl.final_all.size(); i++)
+   {
+      maxdiff = std::max(maxdiff, std::abs(static_cast<double>(rp.final_all[i] - rl.final_all[i])));
+   }
+   Say("    lazy:              " + Summary(rl));
+   Say("    lazy, all fetched: " + Summary(ra));
+   Say("    prebuilt:          " + Summary(rp) + "; max |state - lazy| " + Fmt(maxdiff, 3));
+   Check(rp.reason == TS_CONVERGED_TIME && AllFinite(rp.final_all), "T0j prebuilt reaches T, finite");
+   Check(rp.counts.columns == 0, "T0j prebuilt: no gap column is fetched during the run");
+   Check(rp.steps == ra.steps && rp.final_all == ra.final_all && rp.t_end == ra.t_end,
+         "T0j prebuilt = the lazy path with every column fetched first, bit for bit");
+   Check(maxdiff <= 1e-3 * scale, "T0j prebuilt final state within 1e-3 of the plain lazy run's");
+}
+
+// T0k: one array per node (general-fix plan rev 2, part B.2, test U5;
+// cycle/node_shared_matrix.hpp).  (a) NodeSharedMatrix alone: every rank
+// writes the rows (then the columns) of a range it owns, the ranges
+// interleaved over the ranks, and after Sync every rank reads every entry;
+// on the real nodes (one here) and on 1, 2 and 3 pretend nodes, so the
+// exchange between nodes runs.  (b) The chain of T0c with G and the prebuilt
+// columns in shared arrays: the run of T0j's prebuilt case bit for bit.
+void TestT0k()
+{
+   Say("T0k: G and the gap columns held once per node");
+   const int N = 37;
+   auto val = [](int r, int c) { return 1.0 + 0.5 * r - 0.25 * c + 1e-3 * r * c; };
+   // range of rank q: [N q / P, N (q + 1) / P), with the ranks in reversed
+   // order so that a node's ranges are not contiguous
+   const int q = nranks - 1 - rank;
+   const int lo = static_cast<int>((static_cast<long long>(N) * q) / nranks);
+   const int n = static_cast<int>((static_cast<long long>(N) * (q + 1)) / nranks) - lo;
+   for (int nodes : {0, 1, 2, 3})
+   {
+      for (bool rows : {true, false})
+      {
+         NodeSharedMatrix m(MPI_COMM_WORLD, N, nodes);
+         for (int r = 0; r < N; r++)
+         {
+            for (int c = 0; c < N; c++)
+            {
+               const int own = rows ? r : c;
+               if (lo <= own && own < lo + n) { m.Data()[size_t(r) * N + c] = val(r, c); }
+            }
+         }
+         if (rows) { m.SyncRows(lo, n); }
+         else { m.SyncCols(lo, n); }
+         long bad = 0;
+         for (int r = 0; r < N; r++)
+         {
+            for (int c = 0; c < N; c++) { bad += m.Data()[size_t(r) * N + c] != val(r, c); }
+         }
+         MPI_Allreduce(MPI_IN_PLACE, &bad, 1, MPI_LONG, MPI_SUM, MPI_COMM_WORLD);
+         const int want = nodes == 0 ? m.Nodes() : std::min(nodes, nranks);
+         const std::string w = "T0k " + std::string(nodes == 0 ? "real nodes" :
+                                                    (std::to_string(nodes) + " pretend node(s)")) +
+                               ", by " + (rows ? "rows" : "columns") + ": ";
+         Check(bad == 0, w + "every rank reads every entry (" + std::to_string(bad) + " wrong)");
+         Check(m.Nodes() == want && m.Nodes() >= 1, w + std::to_string(m.Nodes()) + " cop" +
+               (m.Nodes() == 1 ? "y" : "ies") + " of the array");
+      }
+   }
+   const RunOut rp = ChainRun(MPI_COMM_WORLD, nullptr, "", "", false, 2);        // replicated
+   for (int nodes : {0, 2})
+   {
+      const RunOut rs = ChainRun(MPI_COMM_WORLD, nullptr, "", "", false, 2, nodes);
+      Say("    shared, " + std::string(nodes == 0 ? "real nodes" : "2 pretend nodes") + ": " +
+          Summary(rs));
+      Check(rs.reason == TS_CONVERGED_TIME && rs.steps == rp.steps && rs.final_all == rp.final_all &&
+            rs.t_end == rp.t_end && rs.counts.columns == 0,
+            "T0k shared storage (" + std::string(nodes == 0 ? "real nodes" : "2 pretend nodes") +
+            ") = the replicated prebuilt run, bit for bit");
+   }
+}
+
 } // namespace
 
 // ---- T1e ---------------------------------------------------------------------------
@@ -1328,6 +1459,8 @@ int main(int argc, char **argv)
    TestT0g();
    TestT0h(MPI_COMM_WORLD);
    TestT0i();
+   TestT0j();
+   TestT0k();
 
    Say(fails ? "test_qd_esdirk_points: " + std::to_string(fails) + " FAILED" :
        "test_qd_esdirk_points: all PASSED");

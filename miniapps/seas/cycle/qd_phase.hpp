@@ -1376,6 +1376,15 @@ public:
       imp_phase_new_ = true;
       return r;
    }
+   /// [cycle.qd.green] opening_columns = "prebuilt": OpenSetQD's unit-opening
+   /// response from the implicit solve's prebuilt gap columns
+   /// (cycle::PrebuiltUnitOpening); false when there are none.
+   bool PrebuiltUnitOpening_(const Vector &e, Vector &T, Vector &Tn) const
+   {
+      if (!imp_) { return false; }
+      return PrebuiltUnitOpening(mpi_.GetComm(), *imp_, dom_->GetQDGreen()->PlanarSlot(), e, T, Tn);
+   }
+
    /// Option I: failed stage solves of this phase's current TS (each one a
    /// rejected step).
    long ImplicitSNESFailures() const
@@ -1420,7 +1429,12 @@ private:
             mpi_.GetComm(), fault_->NumNodes(), G->PlanarSlot(),
             [dom](const Vector &e, Vector &T, Vector &Tn) { dom->GreenStage(0.0, e, T, &Tn); },
             fault_->TauPre(),
-            [dom](const Vector &e, Vector &T, Vector &Tn) { dom->QDUnitColumn(e, T, &Tn); },
+            [this, dom](const Vector &e, Vector &T, Vector &Tn)
+            {
+               // [cycle.qd.green] opening_columns = "prebuilt": the unit
+               // opening's response from the prebuilt columns, no volume solve
+               if (!PrebuiltUnitOpening_(e, T, Tn)) { dom->QDUnitColumn(e, T, &Tn); }
+            },
             sigma0_, cfg_.opening.sigma_tol);
       }
       else
@@ -1488,10 +1502,44 @@ private:
       set.atol = cfg_.qd.ts_atol;
       set.rtol = cfg_.qd.ts_rtol;
       DomainOp *dom = dom_.get();
+      const bool shared = cfg_.qd.green.storage == "shared";
       QDImplicitFault::Problem prob =
          PlanarProblem(mpi_.GetComm(), *G, in,
                        [dom](const Vector &e, Vector &T, Vector &Tn)
-      { dom->QDUnitColumn(e, T, &Tn); });
+      { dom->QDUnitColumn(e, T, &Tn); }, shared);
+      if (shared && mpi_.Rank() == 0)
+      {
+         const double gib = 8.0 * prob.N * static_cast<double>(prob.N) / 1073741824.0;
+         std::cout << "  [cycle.qd.green] storage shared: G's planar rows held once per "
+                   << "node (" << prob.sGt->Nodes() << " node(s), " << prob.sGt->NodeSize()
+                   << " ranks on the first; 2 arrays of " << std::setprecision(4) << gib
+                   << " GiB per node, not per rank)\n";
+      }
+      if (cfg_.qd.green.opening_columns == "prebuilt")
+      {
+         MFEM_VERIFY(shared, "[cycle.qd.green] opening_columns = \"prebuilt\" needs "
+                     "storage = \"shared\" (CycleConfig checks it)");
+         // the gap columns in the node's memory: each rank writes its own
+         // entries of every column, then the nodes exchange them
+         const double t0 = MPI_Wtime();
+         auto ggt = std::make_shared<NodeSharedMatrix>(mpi_.GetComm(), prob.N);
+         auto ggs = std::make_shared<NodeSharedMatrix>(mpi_.GetComm(), prob.N);
+         int own_lo = 0, own_n = 0;
+         const double ts = dom->BuildQDOpeningColumns(cfg_.qd.green.block, ggt->Data(),
+                                                      ggs->Data(), false, own_lo, own_n);
+         ggt->SyncCols(own_lo, own_n);
+         ggs->SyncCols(own_lo, own_n);
+         prob.sGgt = ggt;
+         prob.sGgs = ggs;
+         if (mpi_.Rank() == 0)
+         {
+            const double gib = 2.0 * 8.0 * prob.N * static_cast<double>(prob.N) / 1073741824.0;
+            std::cout << "  [cycle.qd.green] opening_columns prebuilt: " << prob.N
+                      << " gap columns built in " << std::setprecision(4) << MPI_Wtime() - t0
+                      << " s (blocked solves " << ts << " s, " << cfg_.qd.green.block
+                      << " columns per solve), " << gib << " GiB once per node\n";
+         }
+      }
       if (relax_)
       {
          // [cycle.relaxation] opening = "relaxed": every stage's normal
@@ -1509,8 +1557,21 @@ private:
          std::cout << "  [cycle.qd] integrator esdirk (option I): arkimex " << set.esdirk_type
                    << " fully implicit on " << imp_->NumGlobal() << " fault points, dense LU "
                    << (set.dense_lu == "shared" ? "shared by all ranks (ScaLAPACK), G "
-                       : "") << "on every rank (about " << std::setprecision(4) << mib << " MiB per rank "
-                   "for G and the factor), newton_tol " << set.newton_tol << ", newton_max_it "
+                       : "");
+         if (shared)
+         {
+            // G once per node; a serial factor (N x N) is still every rank's
+            std::cout << (set.dense_lu == "shared" ? "" : "on every rank, G ")
+                      << "once per node ([cycle.qd.green] storage = \"shared\""
+                      << std::setprecision(4);
+            if (set.dense_lu != "shared") { std::cout << "; about " << mib / 3.0 << " MiB per rank for the factor"; }
+         }
+         else
+         {
+            std::cout << "on every rank (about " << std::setprecision(4) << mib << " MiB per rank "
+                      "for G and the factor";
+         }
+         std::cout << "), newton_tol " << set.newton_tol << ", newton_max_it "
                    << set.newton_max_it << ", jacobian_reuse " << set.jacobian_reuse
                    << ", newton_local " << (set.newton_local ? "on" : "off")
                    << (set.stage_guess == "safeguarded"

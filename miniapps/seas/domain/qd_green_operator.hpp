@@ -405,6 +405,43 @@ public:
       MPI_Allgatherv(ts.data(), nb_, T, TDs.data(), c1.data(), d1.data(), T, comm_);
    }
 
+   /// GatherPlanar for an array held once per node (cycle/
+   /// node_shared_matrix.hpp; [cycle.qd.green] storage = "shared"): this
+   /// rank's dense rows, global rows [@a row_lo, @a row_lo + @a rows), written
+   /// into @a Gt and @a Gs (N_f × N_f row-major each, the node's memory; no
+   /// other entry is touched); T_D gathered on every rank as in GatherPlanar.
+   /// The caller then exchanges the rows between the nodes
+   /// (NodeSharedMatrix::SyncRows(row_lo, rows)).  Collective.
+   void GatherPlanarOwned(real_t *Gt, real_t *Gs, int &row_lo, int &rows,
+                          std::vector<real_t> &TDt, std::vector<real_t> &TDs) const
+   {
+      MFEM_VERIFY(planar_ && !h_ && ncomp_ == 3, "QD Green: GatherPlanarOwned needs "
+                  "the packed planar dense rows with the normal rows");
+      const size_t nf = static_cast<size_t>(nf_);
+      row_lo = static_cast<int>(row_lo_[rank_]);
+      rows = nb_;
+      std::vector<real_t> tt(nb_), ts(nb_);
+      for (int b = 0; b < nb_; b++)
+      {
+         const real_t *a = G_.data() + static_cast<size_t>(b) * 2 * nf;
+         std::copy(a, a + nf, Gt + (static_cast<size_t>(row_lo) + b) * nf);
+         std::copy(a + nf, a + 2 * nf, Gs + (static_cast<size_t>(row_lo) + b) * nf);
+         tt[b] = TD_[static_cast<size_t>(b) * ncomp_ + slot_];
+         ts[b] = TD_[static_cast<size_t>(b) * ncomp_ + 2];
+      }
+      std::vector<int> c1(nranks_), d1(nranks_);
+      for (int r = 0; r < nranks_; r++)
+      {
+         c1[r] = static_cast<int>(row_lo_[r + 1] - row_lo_[r]);
+         d1[r] = static_cast<int>(row_lo_[r]);
+      }
+      const MPI_Datatype T = MPITypeMap<real_t>::mpi_type;
+      TDt.resize(nf);
+      TDs.resize(nf);
+      MPI_Allgatherv(tt.data(), nb_, T, TDt.data(), c1.data(), d1.data(), T, comm_);
+      MPI_Allgatherv(ts.data(), nb_, T, TDs.data(), c1.data(), d1.data(), T, comm_);
+   }
+
    /// [T; T_n] = G·δ + t·T_D on owned fault DOFs.  @a slip_owned: 2·nown;
    /// @a T_owned: 2·nown; @a Tn_owned: nown (with elastic sigma_n) or
    /// nullptr.  Times the all-gather as SlipExpand, the product as Solve

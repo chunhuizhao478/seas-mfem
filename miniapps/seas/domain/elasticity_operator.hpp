@@ -512,6 +512,26 @@ public:
    // eq. 5.2) exactly.  Needs the assembled stiffness and its solver
    // (BuildQDGreen or a stage solve sets them up).  Collective.
    void QDUnitColumn(const Vector &e_owned, Vector &T, Vector *Tn);
+   // General-fix plan rev 2, part B.1: every fault DOF's unit-opening column
+   // at once, by the recipe of QDUnitColumn run through blocked solves
+   // (@a block columns per solve, as BuildQDGreen): Ggt[l N + j] and
+   // Ggs[l N + j] are the in-plane shear and the normal response at global
+   // fault DOF j to a unit opening at global fault DOF l (N the global
+   // number of fault DOFs, in the rank order of the Green's function), on
+   // every rank.  2-D meshes with the opening slip component (slip_comps =
+   // 3) only; the out-of-plane shear of every column is verified zero.
+   // Returns the seconds spent in the solves.  Collective.
+   double BuildQDOpeningColumns(int block, std::vector<real_t> &Ggt,
+                                std::vector<real_t> &Ggs);
+   // The same into caller-held N x N arrays.  @a gather true: every rank's
+   // array gets every entry (the overload above).  @a gather false
+   // ([cycle.qd.green] storage = "shared": the arrays are one node's memory,
+   // cycle/node_shared_matrix.hpp): this rank writes only its own entries,
+   // j in [@a own_lo, @a own_lo + @a own_n) of every column l, and the
+   // caller exchanges them between the nodes (NodeSharedMatrix::SyncCols(
+   // own_lo, own_n)).  Collective.
+   double BuildQDOpeningColumns(int block, real_t *Ggt, real_t *Ggs, bool gather,
+                                int &own_lo, int &own_n);
    /// g(t) evaluations so far, their accepted / rejected steps and timing.
    /// Collective; prints on rank 0.
    void PrintQDStageEvalSummary(long long accepted_steps,

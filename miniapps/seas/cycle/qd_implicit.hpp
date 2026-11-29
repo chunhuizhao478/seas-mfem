@@ -215,6 +215,7 @@
 #include "../friction/device_rate_state.hpp"
 #include "../domain/qd_green_operator.hpp"
 #include "par_dense_lu.hpp"
+#include "node_shared_matrix.hpp"
 
 #if defined(MFEM_USE_PETSC) && defined(MFEM_USE_MPI)
 #include "petsc.h"
@@ -272,6 +273,20 @@ public:
    {
       int N = 0;                       ///< points, global
       std::vector<real_t> Gt, Gs;      ///< N x N row-major (global)
+      /// [cycle.qd.green] opening_columns = "prebuilt" (general-fix plan rev 2,
+      /// part B.1): every point's gap column, built once with the Green's
+      /// function: Ggt[l N + j], Ggs[l N + j] the shear and normal response at
+      /// point j to a unit opening at point l (what gap_column(l) returns).
+      /// Empty (the default): the columns are fetched through gap_column when
+      /// a point first goes on the open branch, and kept (the lazy path).
+      std::vector<real_t> Ggt, Ggs;
+      /// [cycle.qd.green] storage = "shared" (general-fix plan rev 2, part
+      /// B.2): the same four arrays held once per node (cycle/
+      /// node_shared_matrix.hpp), filled and synchronized by the caller, in
+      /// place of the vectors above (which then stay empty).  sGt and sGs come
+      /// together; so do sGgt and sGgs (the prebuilt gap columns, optional).
+      /// The values and every result are those of the vectors, bit for bit.
+      std::shared_ptr<const NodeSharedMatrix> sGt, sGs, sGgt, sGgs;
       std::vector<real_t> TDt, TDs;    ///< loading rates, N (global)
       int lo = 0, n = 0;               ///< owned range
       std::vector<real_t> tau_pre;     ///< in-plane shear pre-stress, n
@@ -318,8 +333,21 @@ public:
       MPI_Comm_size(comm_, &nranks_);
       const int N = P_.N, n = P_.n;
       MFEM_VERIFY(N > 0, "QDImplicitFault: no points");
-      MFEM_VERIFY(P_.Gt.size() == size_t(N) * N && P_.Gs.size() == size_t(N) * N,
-                  "QDImplicitFault: G is not N x N");
+      if (P_.sGt || P_.sGs)
+      {
+         MFEM_VERIFY(P_.sGt && P_.sGs && P_.sGt->N() == N && P_.sGs->N() == N &&
+                     P_.Gt.empty() && P_.Gs.empty(), "QDImplicitFault: the node-shared "
+                     "G needs both arrays, N x N, and no replicated G");
+         gt_ = P_.sGt->Data();
+         gs_ = P_.sGs->Data();
+      }
+      else
+      {
+         MFEM_VERIFY(P_.Gt.size() == size_t(N) * N && P_.Gs.size() == size_t(N) * N,
+                     "QDImplicitFault: G is not N x N");
+         gt_ = P_.Gt.data();
+         gs_ = P_.Gs.data();
+      }
       MFEM_VERIFY(P_.TDt.size() == size_t(N) && P_.TDs.size() == size_t(N),
                   "QDImplicitFault: T_D is not of length N");
       for (const std::vector<real_t> *v : {&P_.tau_pre, &P_.sigma0, &P_.a, &P_.eta, &P_.Dc})
@@ -339,6 +367,31 @@ public:
                   << "\" (previous, extrapolate or safeguarded)");
       MFEM_VERIFY(S_.guess_norm == "l2" || S_.guess_norm == "scaled",
                   "QDImplicitFault: guess_norm \"" << S_.guess_norm << "\" (l2 or scaled)");
+      // the prebuilt gap columns: both or neither, N x N, and each point's own
+      // normal stress per unit opening > 0 (the check FetchColumn_ makes)
+      MFEM_VERIFY(P_.Ggt.size() == P_.Ggs.size() &&
+                  (P_.Ggt.empty() || P_.Ggt.size() == size_t(P_.N) * P_.N),
+                  "QDImplicitFault: prebuilt gap columns of " << P_.Ggt.size() << " / "
+                  << P_.Ggs.size() << " entries for N = " << P_.N << " (N x N each, or none)");
+      if (P_.sGgt || P_.sGgs)
+      {
+         MFEM_VERIFY(P_.sGgt && P_.sGgs && P_.sGgt->N() == N && P_.sGgs->N() == N &&
+                     P_.Ggt.empty(), "QDImplicitFault: the node-shared gap columns need "
+                     "both arrays, N x N, and no replicated columns");
+         ggt_ = P_.sGgt->Data();
+         ggs_ = P_.sGgs->Data();
+      }
+      else if (!P_.Ggt.empty())
+      {
+         ggt_ = P_.Ggt.data();
+         ggs_ = P_.Ggs.data();
+      }
+      for (int l = 0; l < P_.N && ggs_; l++)
+      {
+         MFEM_VERIFY(ggs_[size_t(l) * P_.N + l] > 0.0, "QDImplicitFault: prebuilt gap "
+                     "column of point " << l << ": its own normal stress per unit opening is "
+                     << ggs_[size_t(l) * P_.N + l] << " Pa/m (must be > 0)");
+      }
       MFEM_VERIFY(S_.dense_lu == "serial" || ParDenseLU::Available(),
                   "QDImplicitFault: dense_lu = \"shared\" needs ScaLAPACK (a build with "
                   "MFEM_USE_MUMPS, double precision)");
@@ -391,14 +444,22 @@ public:
    const Counts &GetCounts() const { return counts_; }
    /// Gap columns held now (each 2 N values on every rank).
    long CachedColumns() const { return static_cast<long>(cols_t_.size()); }
+   /// True with the prebuilt gap columns (Problem::Ggt): nothing is fetched.
+   bool PrebuiltColumns() const { return Prebuilt_(); }
+   /// The gap column of global point l, N values each: the shear and the
+   /// normal response at every point (a held or prebuilt column only).
+   const real_t *GapColumnShear(int l) const
+   { MFEM_VERIFY(HasCol_(l), "QDImplicitFault: no gap column for point " << l); return ColT_(l); }
+   const real_t *GapColumnNormal(int l) const
+   { MFEM_VERIFY(HasCol_(l), "QDImplicitFault: no gap column for point " << l); return ColS_(l); }
    void ResetCounts() { counts_ = Counts(); }
    /// The column of global point l is cached.
-   bool HasColumn(int l) const { return slot_[l] >= 0; }
+   bool HasColumn(int l) const { return HasCol_(l); }
    /// gamma_l = Ggs_ll (needs the column).
    real_t Gamma(int l) const
    {
-      MFEM_VERIFY(slot_[l] >= 0, "QDImplicitFault: no gap column for point " << l);
-      return cols_s_[slot_[l]][l];
+      MFEM_VERIFY(HasCol_(l), "QDImplicitFault: no gap column for point " << l);
+      return ColS_(l)[l];
    }
 
    /// Fetch and keep the gap column of global point l if it is not cached
@@ -407,7 +468,7 @@ public:
    void EnsureColumn(int l)
    {
       MFEM_VERIFY(0 <= l && l < P_.N, "QDImplicitFault::EnsureColumn: point " << l);
-      if (slot_[l] < 0) { FetchColumn_(l); }
+      if (!HasCol_(l)) { FetchColumn_(l); }
    }
 
    /// Slip rate, tractions and branch at the owned points of state U at
@@ -482,10 +543,10 @@ public:
    {
       PointEval e;
       const int j = P_.lo + o;
-      const real_t gam = (slot_[j] >= 0) ? cols_s_[slot_[j]][j] : 1.0;
+      const real_t gam = (HasCol_(j)) ? ColS_(j)[j] : 1.0;
       // a non-finite g (a Newton iterate gone bad) evaluates to non-finite
       // values and fails the solve; only a finite g needs its column
-      MFEM_VERIFY(g == 0.0 || !std::isfinite(g) || slot_[j] >= 0, "QDImplicitFault: point "
+      MFEM_VERIFY(g == 0.0 || !std::isfinite(g) || HasCol_(j), "QDImplicitFault: point "
                   << j << " has g = " << g << " m but no gap column");
       // the normal stress without the point's own gap term (file comment)
       const real_t st = sigma - gam * g;
@@ -536,7 +597,7 @@ public:
       {
          if (g_all_[l] != 0.0)
          {
-            MFEM_VERIFY(slot_[l] >= 0, "QDImplicitFault: point " << l << " has g = "
+            MFEM_VERIFY(HasCol_(l), "QDImplicitFault: point " << l << " has g = "
                         << g_all_[l] << " m but no gap column");
             gl.push_back(l);
          }
@@ -544,8 +605,8 @@ public:
       for (int o = 0; o < n; o++)
       {
          const int j = P_.lo + o;
-         const real_t *gt = P_.Gt.data() + size_t(j) * N;
-         const real_t *gs = P_.Gs.data() + size_t(j) * N;
+         const real_t *gt = gt_ + size_t(j) * N;
+         const real_t *gs = gs_ + size_t(j) * N;
          real_t st = 0.0, ss = 0.0;
          for (int l = 0; l < N; l++)
          {
@@ -554,8 +615,8 @@ public:
          }
          for (int l : gl)
          {
-            st += cols_t_[slot_[l]][j] * g_all_[l];
-            ss += cols_s_[slot_[l]][j] * g_all_[l];
+            st += ColT_(l)[j] * g_all_[l];
+            ss += ColS_(l)[j] * g_all_[l];
          }
          real_t et = 0.0, es = 0.0;
          if (P_.extra_load) { P_.extra_load(t, j, et, es); }
@@ -679,13 +740,13 @@ public:
       // every rank: from the gathered flags), in global order
       for (int j = 0; j < N; j++)
       {
-         if (ev_.open[j] && slot_[j] < 0) { FetchColumn_(j); }
+         if (ev_.open[j] && !HasCol_(j)) { FetchColumn_(j); }
       }
       ev_.O.clear();
       for (int j = 0; j < N; j++) { if (ev_.open[j]) { ev_.O.push_back(j); } }
       counts_.max_open = std::max<long>(counts_.max_open, long(ev_.O.size()));
       ev_.gamma.assign(N, 1.0);
-      for (int j = 0; j < N; j++) { if (slot_[j] >= 0) { ev_.gamma[j] = cols_s_[slot_[j]][j]; } }
+      for (int j = 0; j < N; j++) { if (HasCol_(j)) { ev_.gamma[j] = ColS_(j)[j]; } }
       ev_.valid = true;
       const bool branch_moved = have_factor_ && (fa_.open != ev_.open);
       if (branch_moved) { counts_.branch_changes++; }
@@ -731,9 +792,9 @@ public:
          const real_t bg = ball[size_t(kPer) * l + 2];
          if (bg != 0.0)
          {
-            MFEM_VERIFY(slot_[l] >= 0, "QDImplicitFault: closed point " << l << " has a gap "
+            MFEM_VERIFY(HasCol_(l), "QDImplicitFault: closed point " << l << " has a gap "
                         "residual " << bg << " but no gap column");
-            yg[l] = bg / cols_s_[slot_[l]][l];
+            yg[l] = bg / ColS_(l)[l];
             gc.push_back(l);
          }
       }
@@ -744,8 +805,8 @@ public:
          real_t r = fa_.D[j] * (bd - fa_.p[j] * (bp + fa_.c[j] * bd) / fa_.A[j]);
          for (int l : gc)
          {
-            r -= (cols_t_[slot_[l]][j] +
-                  ((l == j) ? 0.0 : fa_.fs[j] * cols_s_[slot_[l]][j])) * yg[l];
+            r -= (ColT_(l)[j] +
+                  ((l == j) ? 0.0 : fa_.fs[j] * ColS_(l)[j])) * yg[l];
          }
          z(j) = r;
       }
@@ -753,7 +814,7 @@ public:
       {
          const int j = fa_.O[k];
          real_t r = ball[size_t(kPer) * j + 2];
-         for (int l : gc) { r -= cols_s_[slot_[l]][j] * yg[l]; }
+         for (int l : gc) { r -= ColS_(l)[j] * yg[l]; }
          z(N + k) = r;
       }
       if (plu_)
@@ -822,15 +883,15 @@ public:
       GatherRec_(xl, xall, kPer);
       for (int l = 0; l < N; l++)
       {
-         MFEM_VERIFY(xall[size_t(kPer) * l + 2] == 0.0 || slot_[l] >= 0,
+         MFEM_VERIFY(xall[size_t(kPer) * l + 2] == 0.0 || HasCol_(l),
                      "QDImplicitFault::ApplyJacobian: x_g != 0 at point " << l
                      << " without a gap column");
       }
       for (int o = 0; o < n; o++)
       {
          const int j = P_.lo + o;
-         const real_t *gt = P_.Gt.data() + size_t(j) * N;
-         const real_t *gs = P_.Gs.data() + size_t(j) * N;
+         const real_t *gt = gt_ + size_t(j) * N;
+         const real_t *gs = gs_ + size_t(j) * N;
          real_t st = 0.0, ss = 0.0, gtt = 0.0, gss = 0.0;
          for (int l = 0; l < N; l++)
          {
@@ -839,13 +900,13 @@ public:
             ss += gs[l] * xd;
             if (xg != 0.0)
             {
-               gtt += cols_t_[slot_[l]][j] * xg;
-               gss += cols_s_[slot_[l]][j] * xg;
+               gtt += ColT_(l)[j] * xg;
+               gss += ColS_(l)[j] * xg;
             }
          }
          const real_t xd = x[kPer * o], xp = x[kPer * o + 1], xg = x[kPer * o + 2];
          // ds_j = d sigma_j - gamma_j dg_j: Ggs without its diagonal
-         const real_t gss_t = (xg != 0.0) ? gss - cols_s_[slot_[j]][j] * xg : gss;
+         const real_t gss_t = (xg != 0.0) ? gss - ColS_(j)[j] * xg : gss;
          const real_t w = (st + ev_.fs[j] * ss + gtt + ev_.fs[j] * gss_t) / ev_.D[j];
          y[kPer * o] = ev_.shift * xd + w + ev_.p[j] * xp;
          y[kPer * o + 1] = -ev_.c[j] * w + (ev_.A[j] - ev_.c[j] * ev_.p[j]) * xp;
@@ -873,13 +934,13 @@ public:
          GatherRec_(mine, sall, 1);
          for (int j = 0; j < N; j++)
          {
-            const real_t gam = (slot_[j] >= 0) ? cols_s_[slot_[j]][j] : 1.0;
+            const real_t gam = (HasCol_(j)) ? ColS_(j)[j] : 1.0;
             // the active-set rule: in O, stays while g > 0 (sigma = 0 there
             // to round-off); out of O (g = 0), enters when sigma < 0
             open[j] = (sall[j] < gam * g_all_[j]) ? 1 : 0;
          }
          if (open == prev) { break; }
-         for (int j = 0; j < N; j++) { if (open[j] && slot_[j] < 0) { FetchColumn_(j); } }
+         for (int j = 0; j < N; j++) { if (open[j] && !HasCol_(j)) { FetchColumn_(j); } }
          std::vector<int> O;
          for (int j = 0; j < N; j++) { if (open[j]) { O.push_back(j); } }
          const int m = static_cast<int>(O.size());
@@ -895,10 +956,10 @@ public:
                real_t s = sall[j];
                for (int l = 0; l < N; l++)
                {
-                  if (g_all_[l] != 0.0) { s -= cols_s_[slot_[l]][j] * g_all_[l]; }
+                  if (g_all_[l] != 0.0) { s -= ColS_(l)[j] * g_all_[l]; }
                }
                r(k) = -s;
-               for (int kk = 0; kk < m; kk++) { M(k, kk) = cols_s_[slot_[O[kk]]][j]; }
+               for (int kk = 0; kk < m; kk++) { M(k, kk) = ColS_(O[kk])[j]; }
             }
             std::vector<int> piv(m);
             LUFactors lu(M.GetData(), piv.data());
@@ -1148,10 +1209,18 @@ private:
    real_t Keff_(int o, real_t shift) const
    {
       const int j = P_.lo + o;
-      return std::max(P_.Gt[size_t(j) * P_.N + j], real_t(0.0)) / shift;
+      return std::max(gt_[size_t(j) * P_.N + j], real_t(0.0)) / shift;
    }
 
-   real_t GammaOr1_(int l) const { return (slot_[l] >= 0) ? cols_s_[slot_[l]][l] : 1.0; }
+   real_t GammaOr1_(int l) const { return HasCol_(l) ? ColS_(l)[l] : 1.0; }
+
+   /// The gap column of point l: the prebuilt arrays, or the lazy cache.
+   bool Prebuilt_() const { return ggt_ != nullptr; }
+   bool HasCol_(int l) const { return Prebuilt_() || slot_[l] >= 0; }
+   const real_t *ColT_(int l) const
+   { return Prebuilt_() ? ggt_ + size_t(l) * P_.N : cols_t_[slot_[l]].data(); }
+   const real_t *ColS_(int l) const
+   { return Prebuilt_() ? ggs_ + size_t(l) * P_.N : cols_s_[slot_[l]].data(); }
 
    /// delta_all_ and g_all_ from the owned U.
    void Gather_(const real_t *U)
@@ -1209,15 +1278,15 @@ private:
                const real_t fs = ev_.fs[j];
                if (l < N)
                {
-                  real_t v = P_.Gt[size_t(j) * N + l] + fs * P_.Gs[size_t(j) * N + l];
+                  real_t v = gt_[size_t(j) * N + l] + fs * gs_[size_t(j) * N + l];
                   if (l == j) { v += ev_.Dt[j]; }
                   return v;
                }
                const int lo = ev_.O[l - N];
-               return cols_t_[slot_[lo]][j] + ((lo == j) ? 0.0 : fs * cols_s_[slot_[lo]][j]);
+               return ColT_(lo)[j] + ((lo == j) ? 0.0 : fs * ColS_(lo)[j]);
             }
-            if (l < N) { return P_.Gs[size_t(j) * N + l]; }
-            return cols_s_[slot_[ev_.O[l - N]]][j];
+            if (l < N) { return gs_[size_t(j) * N + l]; }
+            return ColS_(ev_.O[l - N])[j];
          };
          if (!plu_) { plu_ = std::make_unique<ParDenseLU>(comm_); }
          const bool ok = plu_->Factor(M, entry);
@@ -1234,8 +1303,8 @@ private:
       real_t *a = lu_mat_.GetData();   // column-major
       for (int j = 0; j < N; j++)
       {
-         const real_t *gt = P_.Gt.data() + size_t(j) * N;
-         const real_t *gs = P_.Gs.data() + size_t(j) * N;
+         const real_t *gt = gt_ + size_t(j) * N;
+         const real_t *gs = gs_ + size_t(j) * N;
          const real_t fs = ev_.fs[j];
          for (int l = 0; l < N; l++) { a[size_t(l) * M + j] = gt[l] + fs * gs[l]; }
          a[size_t(j) * M + j] += ev_.Dt[j];
@@ -1243,18 +1312,18 @@ private:
          {
             const int l = ev_.O[k];
             // Ggs~: no own term (ds_j/dg_j = 0; fs_l is 0 on the open branch anyway)
-            a[size_t(N + k) * M + j] = cols_t_[slot_[l]][j] +
-                                       ((l == j) ? 0.0 : fs * cols_s_[slot_[l]][j]);
+            a[size_t(N + k) * M + j] = ColT_(l)[j] +
+                                       ((l == j) ? 0.0 : fs * ColS_(l)[j]);
          }
       }
       for (int k = 0; k < m; k++)
       {
          const int j = ev_.O[k];
-         const real_t *gs = P_.Gs.data() + size_t(j) * N;
+         const real_t *gs = gs_ + size_t(j) * N;
          for (int l = 0; l < N; l++) { a[size_t(l) * M + N + k] = gs[l]; }
          for (int kk = 0; kk < m; kk++)
          {
-            a[size_t(N + kk) * M + N + k] = cols_s_[slot_[ev_.O[kk]]][j];
+            a[size_t(N + kk) * M + N + k] = ColS_(ev_.O[kk])[j];
          }
       }
       lu_ = LUFactors(a, lu_piv_.data());
@@ -1541,6 +1610,10 @@ private:
    MPI_Comm comm_;
    int rank_ = 0, nranks_ = 1;
    Problem P_;
+   /// G and the prebuilt gap columns (nullptr: none), N x N row-major: P_'s
+   /// vectors or its node-shared arrays (set once in the constructor; the
+   /// object is not copied).
+   const real_t *gt_ = nullptr, *gs_ = nullptr, *ggt_ = nullptr, *ggs_ = nullptr;
    QDImplicitSettings S_;
    RSDeviceParams prm_{};
    std::vector<int> cnt_, dsp_;
@@ -1594,10 +1667,14 @@ using UnitResponse = std::function<void(const Vector &e, Vector &T, Vector &Tn)>
 /// gap_column(l): @a unit_g of a unit opening at global point l (zero
 /// elsewhere, so no loading enters), its in-plane shear and normal parts
 /// gathered on every rank; it refuses a nonzero out-of-plane shear.
+/// @a shared ([cycle.qd.green] storage = "shared"): Gt and Gs are held once
+/// per node (Problem::sGt, sGs; cycle/node_shared_matrix.hpp) instead of on
+/// every rank; @a test_nodes is NodeSharedMatrix's (tests only).
 /// Collective.
 inline QDImplicitFault::Problem PlanarProblem(MPI_Comm comm, const QDGreenOperator &G,
                                               const PlanarFaultInputs &in,
-                                              UnitResponse unit_g)
+                                              UnitResponse unit_g, bool shared = false,
+                                              int test_nodes = 0)
 {
    MFEM_VERIFY(G.Planar() && G.NComp() == 3 && !G.Compressed(), "option I (P5): the 2-D "
                "planar dense Green's function with its normal rows only");
@@ -1622,7 +1699,21 @@ inline QDImplicitFault::Problem PlanarProblem(MPI_Comm comm, const QDGreenOperat
 
    QDImplicitFault::Problem P;
    P.N = static_cast<int>(G.NumFaultDofs());
-   G.GatherPlanar(P.Gt, P.Gs, P.TDt, P.TDs);
+   if (shared)
+   {
+      auto gt = std::make_shared<NodeSharedMatrix>(comm, P.N, test_nodes);
+      auto gs = std::make_shared<NodeSharedMatrix>(comm, P.N, test_nodes);
+      int row_lo = 0, rows = 0;
+      G.GatherPlanarOwned(gt->Data(), gs->Data(), row_lo, rows, P.TDt, P.TDs);
+      gt->SyncRows(row_lo, rows);
+      gs->SyncRows(row_lo, rows);
+      P.sGt = gt;
+      P.sGs = gs;
+   }
+   else
+   {
+      G.GatherPlanar(P.Gt, P.Gs, P.TDt, P.TDs);
+   }
    P.lo = static_cast<int>(lo);
    P.n = n;
    P.tau_pre.resize(n);
@@ -1678,6 +1769,48 @@ inline QDImplicitFault::Problem PlanarProblem(MPI_Comm comm, const QDGreenOperat
       MPI_Allgatherv(ms.data(), n, R, s.data(), cnt.data(), dsp.data(), R, comm);
    };
    return P;
+}
+
+/// [cycle.qd.green] opening_columns = "prebuilt" (general-fix plan rev 2,
+/// part B.1): the response (T: 2 per owned fault DOF, Tn: 1) to the owned
+/// stage-slip vector @a e (3 per owned DOF) when e is one unit opening (one
+/// entry 3 o + 2 equal to 1 on one rank, every other entry 0 on all ranks),
+/// read from @a f's prebuilt gap columns; @a slot the in-plane shear slot.
+/// Returns false, with T and Tn untouched, when f has no prebuilt columns or
+/// e is anything else (the caller then takes the solve path,
+/// ElasticityDomainOperator::QDUnitColumn).  The out-of-plane shear is zero
+/// (BuildQDOpeningColumns verified it).  Collective.
+inline bool PrebuiltUnitOpening(MPI_Comm comm, const QDImplicitFault &f, int slot,
+                                const Vector &e, Vector &T, Vector &Tn)
+{
+   if (!f.PrebuiltColumns()) { return false; }
+   const int n = f.NumOwned(), lo = f.FirstOwned(), N = f.NumGlobal();
+   MFEM_VERIFY(e.Size() == 3 * n, "PrebuiltUnitOpening: e has " << e.Size()
+               << " entries for " << n << " owned fault DOFs");
+   MFEM_VERIFY(slot == 0 || slot == 1, "PrebuiltUnitOpening: slot " << slot);
+   // {unit openings found, other nonzero entries}, and the global point
+   long long loc[2] = {0, 0}, sum[2], g = -1, gmax = -1;
+   for (int i = 0; i < 3 * n; i++)
+   {
+      if (e(i) == 0.0) { continue; }
+      if (i % 3 == 2 && e(i) == 1.0) { loc[0]++; g = lo + i / 3; }
+      else { loc[1]++; }
+   }
+   MPI_Allreduce(loc, sum, 2, MPI_LONG_LONG, MPI_SUM, comm);
+   MPI_Allreduce(&g, &gmax, 1, MPI_LONG_LONG, MPI_MAX, comm);
+   if (sum[0] != 1 || sum[1] != 0) { return false; }
+   const int l = static_cast<int>(gmax);
+   MFEM_VERIFY(0 <= l && l < N, "PrebuiltUnitOpening: point " << l << " of " << N);
+   const real_t *ct = f.GapColumnShear(l), *cs = f.GapColumnNormal(l);
+   T.SetSize(2 * n);
+   Tn.SetSize(n);
+   T = 0.0;
+   for (int o = 0; o < n; o++)
+   {
+      T(2 * o + slot) = ct[lo + o];
+      Tn(o) = cs[lo + o];
+   }
+   return true;
 }
 
 } // namespace cycle

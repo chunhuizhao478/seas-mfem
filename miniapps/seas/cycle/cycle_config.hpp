@@ -460,6 +460,19 @@ struct QDGreenDeck
    real_t eta = 2.0;
    real_t compress_mem_gib = 64.0;
    int check_every = 0;
+   /// "lazy" (a gap column is fetched by a volume solve when a point first
+   /// goes on the open branch) or "prebuilt" (all of them built once with G;
+   /// general-fix plan rev 2, part B.1; needs storage = "shared").  The two
+   /// agree to the solver's tolerance, not to round-off: a closed point's gap
+   /// row is scaled by 1 until its column is fetched (lazy) and by its own
+   /// gamma from the start (prebuilt), so the Newton residual norms differ.
+   std::string opening_columns = "lazy";
+   /// option I (integrator = "esdirk"): where the implicit solve's dense
+   /// arrays (G's planar rows and the prebuilt gap columns) live:
+   /// "replicated" (on every rank) or "shared" (once per node, MPI shared
+   /// memory; general-fix plan rev 2, part B.2).  The results are the same
+   /// bit for bit.
+   std::string storage = "replicated";
 };
 
 /// [cycle.qd]
@@ -1253,7 +1266,8 @@ inline CycleConfig CycleConfig::Load(const std::string &deck)
          const std::string sec = "cycle.qd.green";
          const toml::value &g = q.at("green");
          OnlyKeys(g, sec, {"enabled", "compress", "cache", "hcache", "block", "tol",
-                           "leaf", "eta", "compress_mem_gib", "check_every"});
+                           "leaf", "eta", "compress_mem_gib", "check_every",
+                           "opening_columns", "storage"});
          QDGreenDeck &gr = c.qd.green;
          gr.enabled = Bool(g, sec, "enabled", true);
          gr.compress = Real(g, sec, "compress", gr.compress);
@@ -1265,6 +1279,28 @@ inline CycleConfig CycleConfig::Load(const std::string &deck)
          gr.eta = Real(g, sec, "eta", gr.eta);
          gr.compress_mem_gib = Real(g, sec, "compress_mem_gib", gr.compress_mem_gib);
          gr.check_every = Int(g, sec, "check_every", gr.check_every);
+         gr.opening_columns = Str(g, sec, "opening_columns", gr.opening_columns);
+         MFEM_VERIFY(gr.opening_columns == "lazy" || gr.opening_columns == "prebuilt",
+                     "[" << sec << "].opening_columns = \"" << gr.opening_columns
+                     << "\"; use \"lazy\" or \"prebuilt\"");
+         MFEM_VERIFY(gr.opening_columns == "lazy" || c.qd.Esdirk(),
+                     "[" << sec << "].opening_columns = \"prebuilt\" needs [cycle.qd]."
+                     "integrator = \"esdirk\" (the implicit solve reads the columns)");
+         gr.storage = Str(g, sec, "storage", gr.storage);
+         MFEM_VERIFY(gr.storage == "replicated" || gr.storage == "shared",
+                     "[" << sec << "].storage = \"" << gr.storage
+                     << "\"; use \"replicated\" or \"shared\"");
+         MFEM_VERIFY(gr.storage == "replicated" || c.qd.Esdirk(),
+                     "[" << sec << "].storage = \"shared\" needs [cycle.qd]."
+                     "integrator = \"esdirk\" (only the implicit solve holds G on "
+                     "every rank)");
+         // prebuilt columns are two more N x N arrays: replicated they would
+         // cost 16 N^2 bytes on every rank (93 GiB on a 144-rank Vista node at
+         // N = 6,580), so the deck takes them only in the node's shared memory
+         // (independent review 2026-11-29)
+         MFEM_VERIFY(gr.opening_columns == "lazy" || gr.storage == "shared",
+                     "[" << sec << "].opening_columns = \"prebuilt\" needs storage = "
+                     "\"shared\" (the columns are held once per node, not on every rank)");
          // seas_bp5_full's checks of the same values
          MFEM_VERIFY(gr.compress == 0.0 || (gr.compress > 0.0 && gr.compress < 1.0),
                      "[" << sec << "].compress must be 0 (dense G) or in (0, 1)");

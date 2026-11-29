@@ -682,6 +682,144 @@ void ElasticityDomainOperator<MeshType>::QDUnitColumn(const Vector &e_owned,
 }
 
 template <typename MeshType>
+double ElasticityDomainOperator<MeshType>::BuildQDOpeningColumns(
+   int block, std::vector<real_t> &Ggt, std::vector<real_t> &Ggs)
+{
+   if constexpr (!IsParallelMesh<MeshType>::value)
+   {
+      MFEM_ABORT("BuildQDOpeningColumns needs a parallel mesh");
+      return 0.0;
+   }
+   else
+   {
+      long long N = num_owned_fault_dofs_;
+      MPI_Allreduce(MPI_IN_PLACE, &N, 1, MPI_LONG_LONG, MPI_SUM, mesh_.GetComm());
+      MFEM_VERIFY(N <= 46340, "BuildQDOpeningColumns: N_f = " << N
+                  << " is too large for dense N x N arrays");
+      Ggt.assign(size_t(N) * N, 0.0);
+      Ggs.assign(size_t(N) * N, 0.0);
+      int lo = 0, n = 0;
+      return BuildQDOpeningColumns(block, Ggt.data(), Ggs.data(), true, lo, n);
+   }
+}
+
+template <typename MeshType>
+double ElasticityDomainOperator<MeshType>::BuildQDOpeningColumns(
+   int block, real_t *Ggt, real_t *Ggs, bool gather, int &own_lo, int &own_n)
+{
+   double t_solve = 0.0;
+   if constexpr (!IsParallelMesh<MeshType>::value)
+   {
+      MFEM_ABORT("BuildQDOpeningColumns needs a parallel mesh");
+   }
+   else
+   {
+      MFEM_VERIFY(qd_ops_, "BuildQDOpeningColumns: BuildQDStageOperators() was "
+                  "not called");
+      MFEM_VERIFY(stiffness_assembled_ && solver_, "BuildQDOpeningColumns: no "
+                  "assembled stiffness / solver (BuildQDGreen sets them up)");
+      MFEM_VERIFY(block >= 1, "BuildQDOpeningColumns: block must be >= 1, got "
+                  << block);
+      const QDStageOperators &ops = *qd_ops_;
+      const int sc = ops.slip_comps;
+      MFEM_VERIFY(sc == 3 && ops.with_normal, "BuildQDOpeningColumns needs the "
+                  "opening slip component and the normal rows (slip_comps = "
+                  << sc << ")");
+      MFEM_VERIFY(dim_ == 2 && frame_field_, "BuildQDOpeningColumns: 2-D meshes "
+                  "with a fault frame field only");
+      const int slot = frame_field_->InPlaneSlot();
+      MPI_Comm comm = mesh_.GetComm();
+      int nranks;
+      MPI_Comm_size(comm, &nranks);
+      const int nown = num_owned_fault_dofs_;
+      Array<HYPRE_BigInt> part;
+      HYPRE_BigInt fault_first = 0;
+      const HYPRE_BigInt nf_glob = MakeQDPartition(comm, nown, part, fault_first);
+      MFEM_VERIFY(nf_glob <= 46340, "BuildQDOpeningColumns: N_f = " << nf_glob
+                  << " is too large for dense N x N arrays");
+      const int N = static_cast<int>(nf_glob);
+      own_lo = static_cast<int>(fault_first);
+      own_n = nown;
+      std::vector<int> cnt(nranks), dsp(nranks);
+      {
+         int n = nown;
+         MPI_Allgather(&n, 1, MPI_INT, cnt.data(), 1, MPI_INT, comm);
+         for (int r = 0, d = 0; r < nranks; r++) { dsp[r] = d; d += cnt[r]; }
+      }
+      StageTimers *timers = stage_timers_;
+      stage_timers_ = nullptr;
+      const int m_max = block;
+      std::vector<Vector> E(m_max), R(m_max), X(m_max), Ts(m_max), Tn(m_max);
+      for (int i = 0; i < m_max; i++)
+      {
+         E[i].SetSize(sc * nown);
+         R[i].SetSize(ops.B->Height());
+         X[i].SetSize(ops.B->Height());
+      }
+      std::vector<real_t> mt(nown), ms(nown);
+      const MPI_Datatype RT = MPITypeMap<real_t>::mpi_type;
+      real_t big[2] = {0.0, 0.0};   // out-of-plane, in-plane and normal
+      for (int l0 = 0; l0 < N; l0 += m_max)
+      {
+         const int m = std::min(m_max, N - l0);
+         Array<const Vector *> Rp;
+         Array<Vector *> Xp;
+         for (int i = 0; i < m; i++)
+         {
+            // unit opening at global fault DOF l0 + i: the stage slip entry
+            // 3 o + 2 of its owner (QDUnitColumn's e)
+            E[i] = 0.0;
+            const HYPRE_BigInt o = HYPRE_BigInt(l0 + i) - fault_first;
+            if (o >= 0 && o < nown) { E[i](sc * static_cast<int>(o) + 2) = 1.0; }
+            ops.B->Mult(E[i], R[i]);
+            X[i] = 0.0;
+            Rp.Append(&R[i]);
+            Xp.Append(&X[i]);
+         }
+         const double t0 = MPI_Wtime();
+         solver_->ArrayMult(Rp, Xp);
+         t_solve += MPI_Wtime() - t0;
+         for (int i = 0; i < m; i++)
+         {
+            QDStageTraction(X[i], E[i], Ts[i], &Tn[i]);
+            MFEM_VERIFY(Ts[i].Size() == 2 * nown && Tn[i].Size() == nown,
+                        "BuildQDOpeningColumns: the response has " << Ts[i].Size()
+                        << " shear and " << Tn[i].Size() << " normal entries (n = "
+                        << nown << ")");
+            for (int o = 0; o < nown; o++)
+            {
+               mt[o] = Ts[i](2 * o + slot);
+               ms[o] = Tn[i](o);
+               big[0] = std::max(big[0], std::abs(Ts[i](2 * o + 1 - slot)));
+               big[1] = std::max(big[1], std::max(std::abs(mt[o]), std::abs(ms[o])));
+            }
+            const size_t at = size_t(l0 + i) * N;
+            if (gather)
+            {
+               MPI_Allgatherv(mt.data(), nown, RT, Ggt + at, cnt.data(),
+                              dsp.data(), RT, comm);
+               MPI_Allgatherv(ms.data(), nown, RT, Ggs + at, cnt.data(),
+                              dsp.data(), RT, comm);
+            }
+            else
+            {
+               // the node's memory: this rank's entries only (the caller
+               // exchanges the columns between the nodes)
+               std::copy(mt.begin(), mt.end(), Ggt + at + own_lo);
+               std::copy(ms.begin(), ms.end(), Ggs + at + own_lo);
+            }
+         }
+      }
+      stage_timers_ = timers;
+      MPI_Allreduce(MPI_IN_PLACE, big, 2, RT, MPI_MAX, comm);
+      MFEM_VERIFY(big[0] <= 1e-12 * big[1], "BuildQDOpeningColumns: an opening "
+                  "drives an out-of-plane shear of " << big[0] << " Pa/m "
+                  "(in-plane and normal up to " << big[1] << " Pa/m)");
+   }
+   return t_solve;
+}
+
+template <typename MeshType>
 void ElasticityDomainOperator<MeshType>::BuildQDGreen(
    const QDGreenConfig &config)
 {

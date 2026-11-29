@@ -196,6 +196,88 @@ int main(int argc, char **argv)
             "safeguarded with guess_norm = scaled parses");
    }
 
+   std::cout << "T9 [cycle.qd.green] opening_columns and storage (general-fix plan rev 2, part B)\n";
+   {
+      const std::string ucerf = "config/fd_cycle/ucerf2d_saf_sjf_250m_R70_avg_tip_contact_pml0p01_retry_esdirk_"
+                                "fast_pw2p6_dtel_lts_2p5d_dc026_relax5k_noquench_visco_qs0p05vs_fwdamp0p2_"
+                                "100ev_vol_fd.toml";
+      const std::string text = ReadFile(ucerf);
+      const std::string head = "\n[cycle.qd.green]\n";
+      const size_t at = text.find(head);
+      CHECK(at != std::string::npos, "the test deck has a [cycle.qd.green] table");
+      auto deck = [&](const std::string &add)
+      { return write_deck(text.substr(0, at + head.size()) + add + text.substr(at + head.size())); };
+      // a deck with the explicit QD integrator and a [cycle.qd.green] table
+      const std::string bp3 = ReadFile("config/fd_cycle/bp3_fd_d90.toml");
+      const size_t at3 = bp3.find(head);
+      CHECK(at3 != std::string::npos && bp3.find("\nintegrator") == std::string::npos,
+            "the dp5 test deck has a [cycle.qd.green] table and no integrator key");
+      auto deck3 = [&](const std::string &add)
+      { return write_deck(bp3.substr(0, at3 + head.size()) + add + bp3.substr(at3 + head.size())); };
+      // the refusals first (see T8); write_deck reuses one file, so each deck
+      // is loaded before the next is written
+      {
+         const std::string p = deck("opening_columns = \"eager\"\n");
+         CHECK(AbortsInChild([&] { cycle::CycleConfig::Load(p); }), "unknown opening_columns refused");
+      }
+      {
+         const std::string p = deck3("opening_columns = \"prebuilt\"\n");
+         CHECK(AbortsInChild([&] { cycle::CycleConfig::Load(p); }),
+               "prebuilt without [cycle.qd] integrator = esdirk refused");
+      }
+      {
+         const std::string p = deck("opening_columns = \"prebuilt\"\n");
+         CHECK(AbortsInChild([&] { cycle::CycleConfig::Load(p); }),
+               "prebuilt without storage = shared refused (esdirk deck)");
+      }
+      {
+         const std::string p = deck3("");
+         CHECK(!AbortsInChild([&] { cycle::CycleConfig::Load(p); }),
+               "the same dp5 deck without the key loads (the refusal is the key's)");
+      }
+      {
+         const std::string p = deck3("opening_columns = \"lazy\"\n");
+         CHECK(!AbortsInChild([&] { cycle::CycleConfig::Load(p); }), "lazy with the explicit integrator loads");
+      }
+      // storage (part B.2): the same pattern
+      {
+         const std::string p = deck("storage = \"node\"\n");
+         CHECK(AbortsInChild([&] { cycle::CycleConfig::Load(p); }), "unknown storage refused");
+      }
+      {
+         const std::string p = deck3("storage = \"shared\"\n");
+         CHECK(AbortsInChild([&] { cycle::CycleConfig::Load(p); }),
+               "shared storage without [cycle.qd] integrator = esdirk refused");
+      }
+      {
+         const std::string p = deck3("storage = \"replicated\"\n");
+         CHECK(!AbortsInChild([&] { cycle::CycleConfig::Load(p); }),
+               "replicated storage with the explicit integrator loads");
+      }
+      {
+         const std::string p = deck("storage = \"shared\"\nopening_columns = \"prebuilt\"\n");
+         CHECK(!AbortsInChild([&] { cycle::CycleConfig::Load(p); }) &&
+               cycle::CycleConfig::Load(p).qd.green.storage == "shared" &&
+               cycle::CycleConfig::Load(p).qd.green.opening_columns == "prebuilt",
+               "shared storage with prebuilt columns parses");
+      }
+      {
+         const std::string p = deck("storage = \"shared\"\n");
+         CHECK(!AbortsInChild([&] { cycle::CycleConfig::Load(p); }) &&
+               cycle::CycleConfig::Load(p).qd.green.storage == "shared" &&
+               cycle::CycleConfig::Load(p).qd.green.opening_columns == "lazy",
+               "shared storage with lazy columns parses");
+      }
+      const std::string p0 = deck("");
+      CHECK(!AbortsInChild([&] { cycle::CycleConfig::Load(p0); }) &&
+            cycle::CycleConfig::Load(p0).qd.green.opening_columns == "lazy" &&
+            cycle::CycleConfig::Load(p0).qd.green.storage == "replicated",
+            "the defaults are lazy and replicated");
+      const std::string p1 = deck("opening_columns = \"prebuilt\"\nstorage = \"shared\"\n");
+      CHECK(!AbortsInChild([&] { cycle::CycleConfig::Load(p1); }) &&
+            cycle::CycleConfig::Load(p1).qd.green.opening_columns == "prebuilt", "prebuilt parses");
+   }
+
 
    std::cout << "T1 parser\n";
    {
