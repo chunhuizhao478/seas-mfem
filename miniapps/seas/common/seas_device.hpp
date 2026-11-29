@@ -78,6 +78,33 @@ inline Vector HostWriteView(Vector &v)
    return Vector(v.HostWrite(), v.Size());
 }
 
+/// Hypre on the device for the whole run (UCERF 3-D plan rev5, Q1.4, plan
+/// revision 2): in a cuda run a HypreParMatrix lives in hypre's device memory.
+/// Host code that reads its CSR arrays (hypre_CSRMatrixI / J / Data, GetDiag,
+/// GetOffd) holds one of these for as long as it reads: the constructor
+/// brings the arrays to the host (A.HostRead()), the destructor hands them
+/// back to hypre (A.HypreRead()).  The arrays are not written through it.
+/// With hypre on the host both calls set the same host pointers again: the
+/// same bits.  A null matrix is allowed (nothing is done).
+class HypreHostRead
+{
+public:
+   explicit HypreHostRead(const HypreParMatrix *A) : A_(A)
+   {
+      if (A_) { A_->HostRead(); }
+   }
+   explicit HypreHostRead(const HypreParMatrix &A) : HypreHostRead(&A) {}
+   ~HypreHostRead()
+   {
+      if (A_) { A_->HypreRead(); }
+   }
+   HypreHostRead(const HypreHostRead &) = delete;
+   HypreHostRead &operator=(const HypreHostRead &) = delete;
+
+private:
+   const HypreParMatrix *A_;
+};
+
 } // namespace seas
 } // namespace mfem
 

@@ -290,7 +290,7 @@ public:
          pc.max_it = cfg.qd.pcg_max_it;
          pc.preconditioner = cfg.qd.pcg_preconditioner;
          pc.amg_strength = cfg.qd.pcg_amg_strength;
-         pc.l1_jacobi = (cfg.qd.pcg_smoother == "l1_jacobi");
+         pc.smoother = cfg.qd.pcg_smoother;
          pc.guess = cfg.qd.pcg_guess;
          pc.guess_vectors = cfg.qd.pcg_guess_vectors;
          dom_->SetQDPCGConfig(pc);

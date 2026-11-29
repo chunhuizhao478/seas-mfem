@@ -66,11 +66,20 @@ struct QDPCGConfig
    /// space of the same mesh (QDAuxH1Preconditioner).
    std::string preconditioner = "amg";
    double amg_strength = 0.8;  ///< BoomerAMG strength threshold ("amg" only)
-   /// false: l1 Gauss-Seidel ("amg": MFEM's default AMG smoother; "aux_h1":
-   /// one l1-GS sweep on K).  true: l1 Jacobi, the GPU-friendly choice
-   /// ("amg": hypre relax type 18; "aux_h1": two l1-Jacobi sweeps on K and
-   /// relax type 18 in the coarse AMG).
-   bool l1_jacobi = false;
+   /// The smoother.  hypre runs the last two on the GPU too (hypre manual;
+   /// plan rev5 Q1.4 measures them there), the first one on the host only.
+   /// hypre's two-stage Gauss-Seidel (relax types 11, 12) is not offered:
+   /// both are forward sweeps (par_relax.c of hypre 3.0.0: 12 is 11 with a
+   /// second inner iteration), so the cycle is not symmetric and CG does
+   /// not converge with it on K (measured, hypre 2.28).
+   ///   "default"       l1 Gauss-Seidel.  "amg": MFEM's default AMG smoother
+   ///                   (relax type 8); "aux_h1": one l1-GS sweep on K.
+   ///                   Refused when hypre runs on the device.
+   ///   "l1_jacobi"     "amg": relax type 18; "aux_h1": two l1-Jacobi sweeps
+   ///                   on K and relax type 18 in the coarse AMG.
+   ///   "chebyshev"     Chebyshev (relax type 16) in the AMG cycle; "aux_h1":
+   ///                   also one Chebyshev sweep on K.
+   std::string smoother = "default";
    /// Where a solve starts (plan rev5, Q1.2).  "zero": x = 0 (the Q1.1 path,
    /// unchanged).  "last": the solution of the solve before.  "projection":
    /// the K-orthogonal projection of the new right-hand side onto the span
@@ -83,6 +92,20 @@ struct QDPCGConfig
    int guess_vectors = 8;      ///< "projection" only: basis size M (2 M vectors kept)
 };
 
+/// The smoother of a BoomerAMG cycle for QDPCGConfig::smoother ("default":
+/// what the solver has).  Other relax types are set for the down and up
+/// sweeps; the coarsest level keeps l1 Jacobi.
+inline void QDSetAMGSmoother(HypreBoomerAMG &amg, const std::string &smoother)
+{
+   if (smoother == "default") { return; }
+   amg.SetRelaxType(18);
+   if (smoother == "l1_jacobi") { return; }
+   MFEM_VERIFY(smoother == "chebyshev", "QD PCG: smoother \"" << smoother << "\"");
+   HYPRE_Solver h = amg;
+   HYPRE_BoomerAMGSetCycleRelaxType(h, 16, 1);   // going down
+   HYPRE_BoomerAMGSetCycleRelaxType(h, 16, 2);   // going up
+}
+
 /// Two-level auxiliary-space preconditioner for the SIPG matrix K of a DG
 /// vector space (UCERF 3-D plan rev5, Q1.1; Q1 probe 2026-11-24):
 ///   x  = S b                         (smoother on K, from zero)
@@ -91,14 +114,14 @@ struct QDPCGConfig
 /// P interpolates the continuous H1 p = 1 vector space of the same mesh
 /// into the DG space (element by element, at the DG nodes), Kc = P^T K P
 /// (Galerkin) and C is one BoomerAMG V-cycle on Kc in systems mode.  S is
-/// symmetric (l1 GS or l1 Jacobi), so the cycle is a symmetric
+/// symmetric (l1 GS, l1 Jacobi or Chebyshev), so the cycle is a symmetric
 /// preconditioner for CG.  Kc has the size of the continuous p = 1 space:
 /// about 1/21 of the DG p = 1 space on tetrahedra.
 class QDAuxH1Preconditioner : public Solver
 {
 public:
    QDAuxH1Preconditioner(const HypreParMatrix &K, ParFiniteElementSpace &dg,
-                         bool l1_jacobi)
+                         const std::string &smoother)
       : Solver(K.Height(), K.Width()), K_(K),
         h1_fec_(1, dg.GetParMesh()->Dimension())
    {
@@ -138,13 +161,14 @@ public:
                         K.GetRowStarts(), h1_->GetDofOffsets(), &Ploc);
       P_.reset(ParMult(&Pl, h1_->Dof_TrueDof_Matrix()));
       Kc_.reset(RAP(&K, P_.get()));
-      S_.SetType(l1_jacobi ? HypreSmoother::l1Jacobi : HypreSmoother::l1GS,
-                 l1_jacobi ? 2 : 1);
+      if (smoother == "default") { S_.SetType(HypreSmoother::l1GS, 1); }
+      else if (smoother == "chebyshev") { S_.SetType(HypreSmoother::Chebyshev, 1); }
+      else { S_.SetType(HypreSmoother::l1Jacobi, 2); }
       S_.SetOperator(K);
       amg_ = std::make_unique<HypreBoomerAMG>(*Kc_);
       amg_->SetPrintLevel(0);
       amg_->SetSystemsOptions(vdim, true);
-      if (l1_jacobi) { amg_->SetRelaxType(18); }
+      QDSetAMGSmoother(*amg_, smoother);
       Vector z(Kc_->Height()), zz(Kc_->Height());
       z = 0.0;
       zz = 0.0;
@@ -160,6 +184,9 @@ public:
 
    void Mult(const Vector &b, Vector &x) const override
    {
+      // device vectors (host memory without a device): with hypre on the
+      // device every line below then runs there, with no copy per call
+      for (Vector *v : {&r_, &d_, &rc_, &ec_}) { v->UseDevice(true); }
       r_.SetSize(b.Size());
       d_.SetSize(b.Size());
       rc_.SetSize(P_->Width());
@@ -229,6 +256,14 @@ public:
       MFEM_VERIFY(config.preconditioner == "amg" || config.preconditioner == "aux_h1",
                   "QD PCG: preconditioner must be \"amg\" or \"aux_h1\", got \""
                   << config.preconditioner << "\"");
+      MFEM_VERIFY(config.smoother == "default" || config.smoother == "l1_jacobi"
+                  || config.smoother == "chebyshev",
+                  "QD PCG: smoother must be \"default\", \"l1_jacobi\" or "
+                  "\"chebyshev\", got \"" << config.smoother << "\"");
+      MFEM_VERIFY(!HypreUsingGPU() || config.smoother != "default",
+                  "QD PCG: smoother \"default\" (l1 Gauss-Seidel) does not run "
+                  "with hypre on the device; use \"l1_jacobi\" or "
+                  "\"chebyshev\"");
       MFEM_VERIFY(config.guess == "zero" || config.guess == "last"
                   || config.guess == "projection",
                   "QD PCG: guess must be \"zero\", \"last\" or \"projection\", got \""
@@ -239,7 +274,7 @@ public:
       if (config.preconditioner == "aux_h1")
       {
          MFEM_VERIFY(dg, "QD PCG: preconditioner \"aux_h1\" needs the DG space");
-         auto *aux = new QDAuxH1Preconditioner(K, *dg, config.l1_jacobi);
+         auto *aux = new QDAuxH1Preconditioner(K, *dg, config.smoother);
          coarse_size_ = aux->CoarseSize();
          prec_.reset(aux);
       }
@@ -248,7 +283,7 @@ public:
          auto *amg = new HypreBoomerAMG(K);
          amg->SetPrintLevel(0);
          amg->SetStrengthThresh(config.amg_strength);
-         if (config.l1_jacobi) { amg->SetRelaxType(18); }
+         QDSetAMGSmoother(*amg, config.smoother);
          // Build the hierarchy now, so the setup time is the setup's.
          Vector b(K.Height()), x(K.Height());
          b = 0.0;
@@ -261,8 +296,13 @@ public:
       cg_.SetAbsTol(0.0);
       cg_.SetMaxIter(config.max_it);
       cg_.SetPrintLevel(0);
-      cg_.SetPreconditioner(*prec_);
+      // The operator first: CGSolver::SetOperator hands K to a preconditioner
+      // it already has, and HypreBoomerAMG::SetOperator then makes a new
+      // hypre solver that keeps the relaxation type of SetRelaxType only (the
+      // down / up types of "chebyshev" were lost) and
+      // drops the hierarchy built above.
       cg_.SetOperator(K);
+      cg_.SetPreconditioner(*prec_);
    }
 
    void SetOperator(const Operator &) override
@@ -346,6 +386,9 @@ private:
       MPI_Comm comm = K_.GetComm();
       const bool proj = (config_.guess == "projection");
       const int n = b.Size();
+      // device vectors, as in QDAuxH1Preconditioner::Mult; the basis W_,
+      // KW_ are copies of e_, z_ and take the flag with them
+      for (Vector *v : {&z_, &r_, &e_, &last_}) { v->UseDevice(true); }
       z_.SetSize(n);
       r_.SetSize(n);
       e_.SetSize(n);
@@ -559,21 +602,28 @@ inline std::unique_ptr<Solver> MakeQDLinearSolver(
          std::ostringstream o;
          if (pcg->preconditioner == "aux_h1")
          {
-            o << "PCG + aux_h1 (" << (pcg->l1_jacobi ? "2 l1-Jacobi sweeps"
-                                                     : "1 l1-GS sweep")
+            o << "PCG + aux_h1 ("
+              << (pcg->smoother == "default" ? "1 l1-GS sweep"
+                  : pcg->smoother == "l1_jacobi" ? "2 l1-Jacobi sweeps"
+                  : "1 Chebyshev sweep, Chebyshev AMG")
               << ", BoomerAMG systems on the continuous p = 1 space, "
               << p->CoarseSize() << " DOFs";
          }
          else
          {
             o << "PCG + BoomerAMG (strength " << pcg->amg_strength << ", "
-              << (pcg->l1_jacobi ? "l1-Jacobi" : "default") << " smoother";
+              << (pcg->smoother == "l1_jacobi" ? "l1-Jacobi" : pcg->smoother)
+              << " smoother";
          }
          o << ", rel_tol " << pcg->rel_tol << ", max_it " << pcg->max_it;
          if (pcg->guess == "last") { o << ", guess: last solution"; }
          if (pcg->guess == "projection")
          {
             o << ", guess: projection on " << pcg->guess_vectors << " vectors";
+         }
+         if (Device::IsEnabled())
+         {
+            o << (HypreUsingGPU() ? ", hypre on the device" : ", hypre on the host");
          }
          o << ")";
          name = o.str();

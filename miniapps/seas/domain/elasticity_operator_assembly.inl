@@ -377,7 +377,11 @@
                                          matrix_stats_enabled_ ? 2 : 1,
                                          blr_tol_, &setup, &qd_pcg_config_,
                                          dynamic_cast<ParFiniteElementSpace *>(fes_.get()));
-            if (kind == QDLinearSolverKind::CUDSS)
+            // cuDSS reads and writes device vectors; so does PCG in a run
+            // with an mfem device (plan rev5 Q1.4: the stage products and
+            // the solve are hypre's, on the device)
+            if (kind == QDLinearSolverKind::CUDSS
+                || (kind == QDLinearSolverKind::PCG && Device::IsEnabled()))
             {
                B_.UseDevice(true);
                X_.UseDevice(true);

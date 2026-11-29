@@ -70,7 +70,8 @@ int failures = 0;
 real_t GlobalMaxAbs(const Vector &v)
 {
    real_t a = 0.0;
-   for (int i = 0; i < v.Size(); i++) { a = std::max(a, std::abs(v(i))); }
+   const real_t *d = v.HostRead();   // on an mfem device v may live there (Q1.4)
+   for (int i = 0; i < v.Size(); i++) { a = std::max(a, std::abs(d[i])); }
    MPI_Allreduce(MPI_IN_PLACE, &a, 1, MFEM_MPI_REAL_T, MPI_MAX, comm);
    return a;
 }
@@ -237,6 +238,9 @@ int main(int argc, char *argv[])
    int order = 1, nrhs = 10, refuse = 0, seed = 2026;
    real_t tol = 1e-10, strength = 0.8;
    std::string smoother = "default", precs = "amg aux_h1", reference = "mumps";
+   std::string device_str = "cpu", hypre_str = "device", guess = "zero";
+   std::string write_file, compare_file;
+   real_t uq5_tol = 1e-13;
    OptionsParser args(argc, argv);
    args.AddOption(&mesh_file, "-m", "--mesh", "Gmsh mesh (T-plane).");
    args.AddOption(&order, "-o", "--order", "Polynomial order.");
@@ -244,7 +248,18 @@ int main(int argc, char *argv[])
    args.AddOption(&tol, "-t", "--tol", "PCG relative tolerance.");
    args.AddOption(&precs, "-p", "--precs", "Preconditioners to test.");
    args.AddOption(&strength, "-s", "--strength", "AMG strength threshold.");
-   args.AddOption(&smoother, "-x", "--smoother", "default or l1_jacobi.");
+   args.AddOption(&smoother, "-x", "--smoother",
+                  "default, l1_jacobi or chebyshev.");
+   args.AddOption(&guess, "-g", "--guess", "zero, last or projection.");
+   args.AddOption(&device_str, "-dev", "--device", "mfem device: cpu, debug or cuda.");
+   args.AddOption(&hypre_str, "-hy", "--hypre",
+                  "With a device: hypre on the device (default) or on the host.");
+   args.AddOption(&write_file, "-w", "--write",
+                  "U-Q5 (Q1.4): write the PCG displacements and fault tractions "
+                  "to FILE.<rank> (the host run).");
+   args.AddOption(&compare_file, "-c", "--compare",
+                  "U-Q5: compare them with the files of a --write run.");
+   args.AddOption(&uq5_tol, "-q5t", "--uq5-tol", "U-Q5: bound of --compare.");
    args.AddOption(&seed, "-r", "--seed", "Random seed.");
    args.AddOption(&refuse, "-R", "--refuse", "Refusal case 1..19 (must abort).");
    args.AddOption(&reference, "-ref", "--reference",
@@ -255,6 +270,26 @@ int main(int argc, char *argv[])
    {
       if (myrank == 0) { args.PrintUsage(std::cout); }
       return 1;
+   }
+   // The mfem device and hypre as seas_fd_cycle_driver sets them (plan rev5
+   // Q1.4): before any mesh; hypre where the Device put it, or on the host.
+   MFEM_VERIFY(hypre_str == "device" || hypre_str == "host", "--hypre");
+   Device device(device_str.c_str());
+   if (device_str != "cpu")
+   {
+      if (hypre_str == "host")
+      {
+#if defined(HYPRE_USING_GPU) && (MFEM_HYPRE_VERSION >= 23100)
+         HYPRE_SetMemoryLocation(HYPRE_MEMORY_HOST);
+         HYPRE_SetExecutionPolicy(HYPRE_EXEC_HOST);
+#endif
+         MFEM_VERIFY(!HypreUsingGPU(), "--hypre host needs hypre >= 2.31");
+      }
+      if (myrank == 0)
+      {
+         device.Print();
+         std::cout << "hypre: on the " << (HypreUsingGPU() ? "device" : "host") << "\n";
+      }
    }
    if (refuse) { return Refuse(refuse, mesh_file); }
    MFEM_VERIFY(reference == "mumps" || reference == "none",
@@ -310,7 +345,19 @@ int main(int argc, char *argv[])
    }
 
    // ---- PCG through the factory, each preconditioner
-   MFEM_VERIFY(smoother == "default" || smoother == "l1_jacobi", "--smoother");
+   // U-Q5: the displacements and tractions of every solve, in solve order
+   std::vector<double> q5;
+   if (!compare_file.empty())
+   {
+      std::ifstream in(compare_file + "." + std::to_string(myrank), std::ios::binary);
+      MFEM_VERIFY(in, "--compare: cannot open " << compare_file << "." << myrank);
+      in.seekg(0, std::ios::end);
+      q5.resize(static_cast<size_t>(in.tellg()) / sizeof(double));
+      in.seekg(0);
+      in.read(reinterpret_cast<char *>(q5.data()), q5.size() * sizeof(double));
+   }
+   size_t q5_at = 0;
+   std::vector<double> q5_out;
    std::istringstream ps(precs);
    std::string prec;
    while (ps >> prec)
@@ -319,7 +366,8 @@ int main(int argc, char *argv[])
       pc.rel_tol = tol;
       pc.preconditioner = prec;
       pc.amg_strength = strength;
-      pc.l1_jacobi = (smoother == "l1_jacobi");
+      pc.smoother = smoother;
+      pc.guess = guess;
       QDLinearSolverSetup setup;
       auto solver = MakeQDLinearSolver(QDLinearSolverKind::PCG, K, 0, 1e-12,
                                        &setup, &pc, dg);
@@ -328,6 +376,7 @@ int main(int argc, char *argv[])
       MFEM_VERIFY(pcg, "the factory did not return a QDPCGSolver");
 
       real_t worst_u = 0.0, worst_T = 0.0, worst_N = 0.0, worst_r = 0.0;
+      real_t q5_u = 0.0, q5_T = 0.0;
       std::vector<double> times;
       for (int k = 0; k < nrhs; k++)
       {
@@ -344,6 +393,22 @@ int main(int argc, char *argv[])
          r -= b[k];
          const real_t rr = std::sqrt(InnerProduct(comm, r, r) / InnerProduct(comm, b[k], b[k]));
          worst_r = std::max(worst_r, rr);
+         if (!write_file.empty() || !compare_file.empty())
+         {
+            Vector Tq;
+            dom->QDStageTraction(x, slip[k], Tq, nullptr);
+            for (const Vector *v : {static_cast<const Vector *>(&x), static_cast<const Vector *>(&Tq)})
+            {
+               const real_t *d = v->HostRead();
+               if (!write_file.empty()) { q5_out.insert(q5_out.end(), d, d + v->Size()); }
+               if (compare_file.empty()) { continue; }
+               MFEM_VERIFY(q5_at + v->Size() <= q5.size(), "--compare: the file is too short");
+               Vector host(q5.data() + q5_at, v->Size());
+               q5_at += v->Size();
+               real_t &e = (v == &x) ? q5_u : q5_T;
+               e = std::max(e, RelDiff(host, *v));
+            }
+         }
          real_t eu = -1.0, eT = -1.0, eN = -1.0;
          if (ref)
          {
@@ -377,6 +442,13 @@ int main(int argc, char *argv[])
                      pcg->NumSolves(), ts.empty() ? 0.0 : ts[ts.size() / 2]);
       }
       Check(prec + " true residual |b - K u|/|b|, worst", worst_r, 10.0 * tol);
+      if (!compare_file.empty())
+      {
+         Check("U-Q5 " + prec + " displacement, " + device_str + " against the host file",
+               q5_u, uq5_tol);
+         Check("U-Q5 " + prec + " fault shear traction, " + device_str
+               + " against the host file", q5_T, uq5_tol);
+      }
       if (!ref) { continue; }
       Check("U-Q1 " + prec + " displacement, max over right-hand sides", worst_u,
             100.0 * tol);
@@ -385,6 +457,18 @@ int main(int argc, char *argv[])
             100.0 * tol);
    }
 
+   if (!write_file.empty())
+   {
+      std::ofstream out(write_file + "." + std::to_string(myrank), std::ios::binary);
+      out.write(reinterpret_cast<const char *>(q5_out.data()),
+                q5_out.size() * sizeof(double));
+      MFEM_VERIFY(out.good(), "--write: cannot write " << write_file << "." << myrank);
+   }
+   if (!compare_file.empty())
+   {
+      MFEM_VERIFY(q5_at == q5.size(), "--compare: the file holds other solves ("
+                  << q5.size() << " values, " << q5_at << " compared)");
+   }
    if (myrank == 0)
    {
       std::cout << (failures ? "SOME CHECKS FAILED" : "ALL CHECKS PASSED")

@@ -1012,6 +1012,7 @@ int main(int argc, char *argv[])
    const char *deck = "tests/ucerf3d/configs/T-pml_lts_band.toml";
    int n_sync = 60;
    const char *dev_name = "cpu", *g4_write = "", *g4_compare = "";
+   const char *hypre_name = "host";
    real_t g4_tol = 1e-12, g4_tol_v = 1e-11;
    const char *g4_only = "";
    int g4_band = 1, g4_steps = 0;
@@ -1022,6 +1023,8 @@ int main(int argc, char *argv[])
    args.AddOption(&g4_only, "-g4c", "--g4-case", "U-G4 W: col or mesh (default both).");
    args.AddOption(&g4_band, "-g4b", "--g4-band", "U-G4 W: 0 runs without the band (reference).");
    args.AddOption(&dev_name, "-dev", "--device", "U-G4: cpu (writes) or debug / cuda (compares).");
+   args.AddOption(&hypre_name, "-hy", "--hypre",
+                  "With a device: hypre on the host (default) or on the device (Q1.4).");
    args.AddOption(&g4_write, "-wr", "--write", "U-G4: file prefix the host run writes.");
    args.AddOption(&g4_compare, "-cmp", "--compare", "U-G4: file prefix the device run compares.");
    args.AddOption(&g4_tol, "-g4t", "--g4-tol", "U-G4 W: limit of the device against the host.");
@@ -1050,11 +1053,20 @@ int main(int argc, char *argv[])
    if (std::string(dev_name) != "cpu")
    {
       device.reset(new Device(dev_name));
+      MFEM_VERIFY(std::string(hypre_name) == "host" || std::string(hypre_name) == "device",
+                  "--hypre host|device");
 #if defined(HYPRE_USING_GPU) && (MFEM_HYPRE_VERSION >= 23100)
-      HYPRE_SetMemoryLocation(HYPRE_MEMORY_HOST);   // as seas_nitsche_dyn_driver
-      HYPRE_SetExecutionPolicy(HYPRE_EXEC_HOST);
+      if (std::string(hypre_name) == "host")
+      {
+         HYPRE_SetMemoryLocation(HYPRE_MEMORY_HOST);   // as seas_nitsche_dyn_driver
+         HYPRE_SetExecutionPolicy(HYPRE_EXEC_HOST);
+      }
 #endif
-      if (g_rank == 0) { device->Print(); }
+      if (g_rank == 0)
+      {
+         device->Print();
+         std::cout << "hypre: on the " << (HypreUsingGPU() ? "device" : "host") << "\n";
+      }
    }
 
    if (Want("P1")) { TestP1(mesh_file, order, width); }

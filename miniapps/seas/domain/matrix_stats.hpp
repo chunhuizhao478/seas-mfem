@@ -15,6 +15,7 @@
 #define MFEM_SEAS_MATRIX_STATS_HPP
 
 #include "mfem.hpp"
+#include "../common/seas_device.hpp"
 
 #include <fstream>
 #include <iomanip>
@@ -113,7 +114,9 @@ inline MatrixStats ComputeMatrixStats(const HypreParMatrix &A,
    s.dg_vdim         = vdim;
    s.dg_block_size   = dofs_per_elem * vdim;
 
-   // Local pieces.
+   // Local pieces, read on the host (hypre may hold them on the device, plan
+   // rev5 Q1.4).
+   const HypreHostRead host_a(A);
    SparseMatrix diag_local, offd_local;
    HYPRE_BigInt *cmap = nullptr;
    A.GetDiag(diag_local);

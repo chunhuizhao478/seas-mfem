@@ -1130,6 +1130,7 @@ int main(int argc, char *argv[])
    bool rank_costs = false;
    bool early_sync = false;
    const char *device_str = "cpu";
+   const char *hypre_str = "device";
    int device_id = -1;
 
    OptionsParser args(argc, argv);
@@ -1182,12 +1183,18 @@ int main(int argc, char *argv[])
                   "= true in the deck (UCERF 3-D plan rev5, P1.7).");
    args.AddOption(&device_id, "-did", "--device-id",
                   "GPU of this rank (default -1: node-local rank modulo the visible GPUs).");
+   args.AddOption(&hypre_str, "-hy", "--hypre",
+                  "With --device cuda: where hypre lives for the whole run, device "
+                  "(default) or host (test switch: hypre on the host CPU of the GPU "
+                  "node, as before UCERF 3-D plan rev5 Q1.4).");
    args.Parse();
    if (!args.Good())
    {
       if (root) { args.PrintUsage(std::cout); }
       return 1;
    }
+   MFEM_VERIFY(std::string(hypre_str) == "device" || std::string(hypre_str) == "host",
+               "--hypre must be device or host, got " << hypre_str);
    RankCosts::On() = rank_costs;
    // The mfem device, before any mesh, space or vector (as seas_nitsche_dyn_driver,
    // GPU plan D1).  With the default cpu nothing is made and the run is as before.
@@ -1197,14 +1204,25 @@ int main(int argc, char *argv[])
    {
       MFEM_VERIFY(device_id >= -1, "--device-id N needs N >= 0");
       device.reset(new Device(device_str, SelectDeviceId(device_str, device_id, MPI_COMM_WORLD)));
+      // Where hypre lives (plan rev5 Q1.4, plan revision 2).  "device": where
+      // the mfem Device put it, the GPU with cuda (the host with debug), for
+      // the whole run; host code that reads a matrix's arrays brings them
+      // over with seas::HypreHostRead.  "host": as before Q1.4 (GPU plan
+      // D1), a test switch to compare the two in one job.
+      if (std::string(hypre_str) == "host")
+      {
 #if defined(HYPRE_USING_GPU) && (MFEM_HYPRE_VERSION >= 23100)
-      // hypre stays on the host (GPU plan D1)
-      HYPRE_SetMemoryLocation(HYPRE_MEMORY_HOST);
-      HYPRE_SetExecutionPolicy(HYPRE_EXEC_HOST);
+         HYPRE_SetMemoryLocation(HYPRE_MEMORY_HOST);
+         HYPRE_SetExecutionPolicy(HYPRE_EXEC_HOST);
 #endif
-      MFEM_VERIFY(!HypreUsingGPU(), "--device keeps hypre on the host, which this GPU hypre "
-                  "cannot (it needs hypre >= 2.31)");
-      if (root) { device->Print(); }
+         MFEM_VERIFY(!HypreUsingGPU(), "--hypre host keeps hypre on the host, which this "
+                     "GPU hypre cannot (it needs hypre >= 2.31)");
+      }
+      if (root)
+      {
+         device->Print();
+         std::cout << "hypre: on the " << (HypreUsingGPU() ? "device" : "host") << "\n";
+      }
    }
 
    const double wall_start = MPI_Wtime();

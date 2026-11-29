@@ -32,6 +32,7 @@
 // two hypre SpMVs.
 
 #include "mfem.hpp"
+#include "../common/seas_device.hpp"
 #include "../common/stage_timers.hpp"
 
 #include <algorithm>
@@ -54,6 +55,9 @@ public:
    bool Init(HypreParMatrix &K, HypreParMatrix &E)
    {
       ok_ = false;
+      // the CSR arrays are read here on the host (hypre may hold them on the
+      // device, plan rev5 Q1.4)
+      const HypreHostRead host_k(K), host_e(E);
       hypre_ParCSRMatrix *k = K, *e = E;
       n_ = hypre_CSRMatrixNumRows(hypre_ParCSRMatrixDiag(k));
       if (n_ != hypre_CSRMatrixNumRows(hypre_ParCSRMatrixDiag(e))) { return false; }

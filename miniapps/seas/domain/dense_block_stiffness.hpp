@@ -39,6 +39,7 @@
 
 #include "mfem.hpp"
 #include "../common/rank_costs.hpp"
+#include "../common/seas_device.hpp"
 #include "../common/stage_timers.hpp"
 
 #include <algorithm>
@@ -66,6 +67,9 @@ public:
    {
       ok_ = false;
       nm_ = E ? 2 : 1;
+      // the CSR arrays are read here on the host (hypre may hold them on the
+      // device, plan rev5 Q1.4)
+      const HypreHostRead host_k(K), host_e(E);
       ParMesh &pm = *fes.GetParMesh();
       pm.ExchangeFaceNbrData();
       fes.ExchangeFaceNbrData();

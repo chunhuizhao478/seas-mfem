@@ -211,6 +211,7 @@ static void AtRest(NitscheWaveOperator &op, real_t tau, real_t sigma)
 struct G3Args
 {
    std::string device = "cpu", write, compare;
+   std::string hypre = "host";   ///< with a device: "host" (GPU plan D1) or "device" (Q1.4)
    real_t tol = 1e-12;
    /// The slip rate's limit.  With points open the slip rate of the device
    /// and the host part more than the other fields and the difference grows
@@ -1061,6 +1062,7 @@ int main(int argc, char *argv[])
       else if (k == "--case") { only = v; }
       else if (k == "--steps") { g3.steps = std::atol(v.c_str()); }
       else if (k == "--host-fast") { g3.host_fast = (v == "1"); }
+      else if (k == "--hypre") { g3.hypre = v; }
    }
    if (g3.On())
    {
@@ -1070,9 +1072,13 @@ int main(int argc, char *argv[])
                   "test_contact_3d: --device cpu --write PREFIX, or --device debug|cuda "
                   "--compare PREFIX");
       Device device(g3.device);
+      MFEM_VERIFY(g3.hypre == "host" || g3.hypre == "device", "--hypre host|device");
 #if defined(HYPRE_USING_GPU) && (MFEM_HYPRE_VERSION >= 23100)
-      HYPRE_SetMemoryLocation(HYPRE_MEMORY_HOST);   // as seas_nitsche_dyn_driver
-      HYPRE_SetExecutionPolicy(HYPRE_EXEC_HOST);
+      if (g3.hypre == "host")
+      {
+         HYPRE_SetMemoryLocation(HYPRE_MEMORY_HOST);   // as seas_nitsche_dyn_driver
+         HYPRE_SetExecutionPolicy(HYPRE_EXEC_HOST);
+      }
 #endif
       if (g_rank == 0)
       {

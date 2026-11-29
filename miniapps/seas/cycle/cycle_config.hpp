@@ -108,7 +108,9 @@
 //                   pcg_rel_tol [1e-10], pcg_max_it [1000],
 //                   pcg_preconditioner ["amg" | "aux_h1"],
 //                   pcg_amg_strength [0.8] ("amg" only), pcg_smoother
-//                   ["default" | "l1_jacobi"], pcg_guess ["zero" | "last" |
+//                   ["default" | "l1_jacobi" | "chebyshev"]
+//                   ("default", l1 Gauss-Seidel, is refused when hypre runs
+//                   on the device; plan rev5 Q1.4), pcg_guess ["zero" | "last" |
 //                   "projection"] (where a solve starts: x = 0, the last
 //                   solution, or the projection of the right-hand side on
 //                   the last pcg_guess_vectors [8] corrections; plan rev5
@@ -503,8 +505,9 @@ struct QDConfig
    /// iteration limit (a solve that reaches it aborts the run), the
    /// preconditioner ("amg": BoomerAMG on K; "aux_h1": two-level, smoother
    /// on K plus AMG on the continuous p = 1 space), the AMG strength
-   /// threshold ("amg" only), and the smoother: "default" (l1 Gauss-Seidel)
-   /// or "l1_jacobi" (the GPU-friendly one).
+   /// threshold ("amg" only), and the smoother: "default" (l1 Gauss-Seidel,
+   /// host hypre only), "l1_jacobi" or "chebyshev"
+   /// (QDPCGConfig::smoother).
    real_t pcg_rel_tol = 1e-10;
    int pcg_max_it = 1000;
    std::string pcg_preconditioner = "amg";
@@ -1401,9 +1404,10 @@ inline CycleConfig CycleConfig::Load(const std::string &deck)
                   || c.qd.pcg_preconditioner == "aux_h1",
                   "[cycle.qd].pcg_preconditioner must be \"amg\" or \"aux_h1\", got \""
                   << c.qd.pcg_preconditioner << "\"");
-      MFEM_VERIFY(c.qd.pcg_smoother == "default" || c.qd.pcg_smoother == "l1_jacobi",
-                  "[cycle.qd].pcg_smoother must be \"default\" or "
-                  "\"l1_jacobi\", got \"" << c.qd.pcg_smoother << "\"");
+      MFEM_VERIFY(c.qd.pcg_smoother == "default" || c.qd.pcg_smoother == "l1_jacobi"
+                  || c.qd.pcg_smoother == "chebyshev",
+                  "[cycle.qd].pcg_smoother must be \"default\", \"l1_jacobi\" "
+                  "or \"chebyshev\", got \"" << c.qd.pcg_smoother << "\"");
       MFEM_VERIFY(c.qd.pcg_guess == "zero" || c.qd.pcg_guess == "last"
                   || c.qd.pcg_guess == "projection",
                   "[cycle.qd].pcg_guess must be \"zero\", \"last\" or "

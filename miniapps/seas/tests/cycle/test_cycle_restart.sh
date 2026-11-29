@@ -31,7 +31,11 @@ WORK=${2:?usage: test_cycle_restart.sh DECK WORKDIR [K] [NP]}
 K=${3:-25}
 NP=${4:-1}
 MPIRUN=${MPIRUN:-mpirun}
+NPFLAG=${MPIRUN_NP:--np}   # the launcher's rank-count option (ibrun: -n)
 DRIVER=./seas_fd_cycle_driver
+# DRIVER_ARGS: more driver options for all three runs, e.g. "--device cuda"
+# (UCERF 3-D plan rev5 Q1.4, the restart on the device); empty: as before.
+EXTRA=${DRIVER_ARGS:-}
 
 PREFIX=$(awk '/^\[cycle\.output\]/{s=1;next} /^\[/{s=0} s&&$1=="prefix"{gsub(/"/,"",$3);print $3;exit}' "$DECK")
 [ -n "$PREFIX" ] || { echo "FAILED: no [cycle.output] prefix in $DECK"; exit 1; }
@@ -50,18 +54,18 @@ fi
 
 echo "test_cycle_restart: deck $DECK, prefix $PREFIX, K = $K, ranks $NP"
 echo "[1/3] full: $N steps, checkpoint every $K"
-$MPIRUN -np "$NP" $DRIVER --deck "$DECK" --output-dir "$WORK/full" \
-   --max-steps "$N" --checkpoint-every "$K" ${GREEN[@]+"${GREEN[@]}"} \
+$MPIRUN $NPFLAG "$NP" $DRIVER --deck "$DECK" --output-dir "$WORK/full" \
+   --max-steps "$N" --checkpoint-every "$K" ${GREEN[@]+"${GREEN[@]}"} $EXTRA \
    > "$WORK/full/run.log" 2>&1
 echo "[2/3] split: $K steps, checkpoint at $K"
-$MPIRUN -np "$NP" $DRIVER --deck "$DECK" --output-dir "$WORK/split" \
-   --max-steps "$K" --checkpoint-every "$K" ${GREEN[@]+"${GREEN[@]}"} \
+$MPIRUN $NPFLAG "$NP" $DRIVER --deck "$DECK" --output-dir "$WORK/split" \
+   --max-steps "$K" --checkpoint-every "$K" ${GREEN[@]+"${GREEN[@]}"} $EXTRA \
    > "$WORK/split/run1.log" 2>&1
 cp "$WORK/split/${PREFIX}_checkpoint_r0.txt" "$WORK/split/checkpoint_step${K}_r0.keep"
 echo "[3/3] split: restart from step $K to $N"
-$MPIRUN -np "$NP" $DRIVER --deck "$DECK" --output-dir "$WORK/split" \
+$MPIRUN $NPFLAG "$NP" $DRIVER --deck "$DECK" --output-dir "$WORK/split" \
    --max-steps "$N" --checkpoint-every "$K" --restart "$WORK/split/$PREFIX" \
-   ${GREEN[@]+"${GREEN[@]}"} > "$WORK/split/run2.log" 2>&1
+   ${GREEN[@]+"${GREEN[@]}"} $EXTRA > "$WORK/split/run2.log" 2>&1
 
 python3 tests/cycle/compare_runs.py "$WORK/full" "$PREFIX" "$WORK/split" "$PREFIX" \
    --exact --checkpoints ${VOLTOL[@]+"${VOLTOL[@]}"}

@@ -25,7 +25,7 @@ seas_test_qd_pcg: $(TEST_QD_PCG_OBJ) $(CYCLE_LINK_OBJS)
 
 UQ1_ORDERS ?= 1
 UQ1_NPS ?= 1
-UQ2_REFUSALS = 1:pcg_rel_tol needs [cycle.qd].solver = "pcg"|2:pcg_rel_tol must lie in (0, 1)|3:pcg_max_it must be >= 1|4:pcg_amg_strength must lie in (0, 1)|5:pcg_smoother must be "default" or "l1_jacobi"|6:solver must be "mumps", "mumps_blr" or "pcg"|7:function is a direct-solver build; use one or the other|8:needs a symmetric positive definite K|9:QD PCG: no convergence in 2 iterations|10:pcg_preconditioner must be "amg" or "aux_h1"|11:pcg_amg_strength needs [cycle.qd].pcg_preconditioner|12:pcg_guess needs [cycle.qd].solver = "pcg"|13:pcg_guess must be "zero", "last" or "projection"|14:pcg_guess_vectors needs [cycle.qd].pcg_guess = "projection"|15:pcg_guess_vectors must be >= 1|16:pcg_tol_rule must be "fixed" or "step_error"|17:pcg_tol_min needs [cycle.qd].pcg_tol_rule = "step_error"|18:0 < pcg_tol_min <= pcg_tol_max < 1 is needed|19:is not coded for integrator = "esdirk"
+UQ2_REFUSALS = 1:pcg_rel_tol needs [cycle.qd].solver = "pcg"|2:pcg_rel_tol must lie in (0, 1)|3:pcg_max_it must be >= 1|4:pcg_amg_strength must lie in (0, 1)|5:pcg_smoother must be "default", "l1_jacobi" or "chebyshev"|6:solver must be "mumps", "mumps_blr" or "pcg"|7:function is a direct-solver build; use one or the other|8:needs a symmetric positive definite K|9:QD PCG: no convergence in 2 iterations|10:pcg_preconditioner must be "amg" or "aux_h1"|11:pcg_amg_strength needs [cycle.qd].pcg_preconditioner|12:pcg_guess needs [cycle.qd].solver = "pcg"|13:pcg_guess must be "zero", "last" or "projection"|14:pcg_guess_vectors needs [cycle.qd].pcg_guess = "projection"|15:pcg_guess_vectors must be >= 1|16:pcg_tol_rule must be "fixed" or "step_error"|17:pcg_tol_min needs [cycle.qd].pcg_tol_rule = "step_error"|18:0 < pcg_tol_min <= pcg_tol_max < 1 is needed|19:is not coded for integrator = "esdirk"
 test-qd-pcg: seas_test_qd_pcg
 	@for p in $(UQ1_ORDERS); do for n in $(UQ1_NPS); do \
 	   $(MFEM_MPIEXEC) $(MFEM_MPIEXEC_NP) $$n ./seas_test_qd_pcg --order $$p || exit 1; \
@@ -81,6 +81,43 @@ test-qd-tol: seas_test_qd_guess seas_fd_cycle_driver
 	   tests/ucerf3d/test_qd_pcg_restart.sh tests/ucerf3d/configs/T-bend_qd_pcg.toml $(UQ4_TMP) 3 1
 
 .PHONY: test-qd-tol
+
+# Q1.4 (plan rev5, plan revision 2; test U-Q5): the QD stage solve by PCG in
+# a run on the mfem device against the host.
+#   solver  seas_test_qd_pcg on T-plane, 10 right-hand sides, both
+#           preconditioners, each smoother hypre runs on a GPU, zero and
+#           projection guess: a host run writes, the device run compares
+#   cycle   test_qd_pcg_device.sh: 3 QD steps of the driver on T-bend
+# Here on the debug device, where hypre stays on the host (<= 1e-13, the
+# device handling of the vectors only).  With hypre on a GPU:
+# UQ5_DEVICE=cuda UQ5_TOL=1e-10 UQ5_PCG_TOL=1e-12.
+UQ5_DEVICE ?= debug
+UQ5_HYPRE ?= device
+UQ5_TOL ?= 1e-13
+UQ5_PCG_TOL ?= 1e-10
+UQ5_NPS ?= 1 2
+UQ5_SMOOTHERS ?= l1_jacobi chebyshev
+UQ5_GUESSES ?= zero projection
+UQ5_CYCLE_NP ?= 4
+UQ5_CYCLE_STEPS ?= 3
+UQ5_TMP ?= $(or $(TMPDIR),/tmp)/seas_test_qd_pcg_device
+UQ5_RUN = OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 $(MFEM_MPIEXEC) $(MFEM_MPIEXEC_NP)
+test-qd-device: seas_test_qd_pcg seas_fd_cycle_driver
+	@mkdir -p $(UQ5_TMP)
+	@for n in $(UQ5_NPS); do for x in $(UQ5_SMOOTHERS); do for g in $(UQ5_GUESSES); do \
+	   echo "== U-Q5 solver: $$n rank(s), smoother $$x, guess $$g"; \
+	   $(UQ5_RUN) $$n ./seas_test_qd_pcg --reference none --smoother $$x --guess $$g \
+	      --tol $(UQ5_PCG_TOL) --write $(UQ5_TMP)/uq5_$${n}_$${x}_$$g.bin || exit 1; \
+	   $(UQ5_RUN) $$n ./seas_test_qd_pcg --reference none --smoother $$x --guess $$g \
+	      --tol $(UQ5_PCG_TOL) --device $(UQ5_DEVICE) --hypre $(UQ5_HYPRE) \
+	      --compare $(UQ5_TMP)/uq5_$${n}_$${x}_$$g.bin --uq5-tol $(UQ5_TOL) || exit 1; \
+	done; done; done
+	OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MPIRUN="$(MFEM_MPIEXEC)" \
+	   tests/ucerf3d/test_qd_pcg_device.sh tests/ucerf3d/configs/T-bend_qd_pcg.toml \
+	   $(UQ5_TMP)/cycle $(UQ5_CYCLE_STEPS) $(UQ5_CYCLE_NP) $(UQ5_DEVICE) $(UQ5_TOL) \
+	   l1_jacobi $(UQ5_HYPRE)
+
+.PHONY: test-qd-device
 
 # P1.1 (plan rev5 U-N1, U-N2; Chunhui Zhao, 2026-11-25: "start P1"): the
 # averaged vertex normals on 3-D fault surfaces on 1, 2 and 4 ranks, the
