@@ -5,7 +5,7 @@
 #SBATCH -p gg
 #SBATCH -N 12
 #SBATCH -n 1728
-#SBATCH -t 48:00:00
+#SBATCH -t 36:00:00
 #SBATCH -A EAR24034
 # BP5-FD convergence study, run conv_p3_1000m: p = 3 on the 1000 m mesh to
 # 310 yr (past event 2), config/fd_cycle/bp5_fd_conv_p3_1000m_event2.toml
@@ -16,7 +16,9 @@
 # prefix; 12 nodes (1728 ranks) instead of 4; the run folder
 # $SCRATCH/scec_bp5/fd_conv_p3_1000m_<job id> and the new H-matrix file
 # $SCRATCH/scec_bp5/bp5_fd_p3_1000m_h1e-10.bin; no SCEC export at the end
-# (a test run, not an upload).  45 h wall limit per link, restart in place:
+# (a test run, not an upload).  36 h job limit (Vista's Dec 1 07:00-22:00 CT
+# maintenance blocks any 48 h job submitted after Nov 29 13:00 CT), 35 h
+# driver wall limit per link, restart in place:
 #   first link (no argument):  a fresh run in $SCRATCH/scec_bp5/fd_conv_p3_1000m_<job id>
 #   later link ($1 = that folder): --restart from its last checkpoint
 # Size, estimated from the p = 2 run (not measured): fault DOFs per face
@@ -29,7 +31,7 @@
 # (p^2 c_p)); the first link's log gives the real step size and rate.
 # Binaries: vista_build.sbatch at this code (git diff <built> HEAD may touch
 # only config/fd_cycle and jobs/fd_cycle).
-# Cost: 12 nodes x <= 48 h on gg = <= 192 SU per link (EAR24034).
+# Cost: 12 nodes x <= 36 h on gg = <= 144 SU per link (EAR24034).
 # Submit only on Chunhui Zhao's typed go for this job.
 export LC_ALL=C LANG=C
 export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NVPL_BLAS_NUM_THREADS=1 NVPL_LAPACK_NUM_THREADS=1
@@ -38,7 +40,7 @@ MODULES="gcc/13.2.0 openmpi/5.0.11 nvpl/26.9 cmake/3.31.5"
 RUN=${1:-}
 DECK=config/fd_cycle/bp5_fd_conv_p3_1000m_event2.toml
 PREFIX=conv_p3_1000m
-WALL=${FDC_WALL_S:-162000}                                # 45 h
+WALL=${FDC_WALL_S:-126000}                                # 35 h
 HCACHE=$SCRATCH/scec_bp5/bp5_fd_p3_1000m_h1e-10.bin
 ROOT=$(cd "$SLURM_SUBMIT_DIR/../../../.." && pwd)          # repository root
 cd "$ROOT" || exit 2
