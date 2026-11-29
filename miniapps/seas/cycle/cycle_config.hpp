@@ -112,7 +112,20 @@
 //                   "projection"] (where a solve starts: x = 0, the last
 //                   solution, or the projection of the right-hand side on
 //                   the last pcg_guess_vectors [8] corrections; plan rev5
-//                   Q1.2; pcg_guess_vectors needs "projection") (the pcg_*
+//                   Q1.2; pcg_guess_vectors needs "projection"),
+//                   pcg_tol_rule ["fixed" | "step_error"] ("fixed": every
+//                   solve to pcg_rel_tol; "step_error": after each accepted
+//                   step the tolerance of the next step's solves is set so
+//                   that the solve error stays below pcg_tol_safety [0.1]
+//                   of ts_atol, within [pcg_tol_min [1e-12], pcg_tol_max
+//                   [1e-6]] and the relative slip-rate error below
+//                   pcg_tol_rate [1e-6] (0 = no slip-rate limit);
+//                   pcg_tol_traction_factor [100]: fault traction
+//                   error per unit relative residual, over the largest
+//                   traction (U-Q1 measured up to 56); cycle/qd_phase.hpp,
+//                   plan rev5 Q1.3; not with integrator = "esdirk"),
+//                   pcg_log_every [1] (a [QD-PCG] line every N accepted
+//                   steps, 0 = none) (the pcg_*
 //                   keys need solver = "pcg"; solver/qd_linear_solver.hpp,
 //                   plan rev5 Q1.1, not with [cycle.qd.green]),
 //                   petsc_options (PETSc TS options file; it must pick an RK
@@ -504,6 +517,20 @@ struct QDConfig
    /// residual, pcg_rel_tol times the norm of the right-hand side.
    std::string pcg_guess = "zero";
    int pcg_guess_vectors = 8;
+   /// solver = "pcg" only (plan rev5, Q1.3): the tolerance rule.  "fixed":
+   /// pcg_rel_tol for every solve.  "step_error": QDPhase::PcgAfterStep_
+   /// sets the tolerance of the next step's solves from that step's size
+   /// and the fault's sensitivity (cycle/qd_phase.hpp), within
+   /// [pcg_tol_min, pcg_tol_max]; the first step after a start, a switch
+   /// back or a checkpoint uses pcg_rel_tol.
+   std::string pcg_tol_rule = "fixed";
+   real_t pcg_tol_min = 1e-12;
+   real_t pcg_tol_max = 1e-6;
+   real_t pcg_tol_safety = 0.1;
+   real_t pcg_tol_traction_factor = 100.0;
+   real_t pcg_tol_rate = 1e-6;   ///< relative slip-rate error allowed (0 = no limit)
+   /// A [QD-PCG] log line every N accepted QD steps (0 = none).
+   int pcg_log_every = 1;
    /// MUMPS-BLR tolerance.  1e-12 is the operator's default, and the value
    /// seas_bp5_full's BLR runs use: its --blr-tol default of 1e-10 is passed
    /// to SetBLRTol only when it differs from 1e-10.
@@ -1262,11 +1289,16 @@ inline CycleConfig CycleConfig::Load(const std::string &deck)
                                "jacobian_reuse", "newton_local", "dense_lu",
                                "stage_guess", "pcg_rel_tol", "pcg_max_it",
                                "pcg_preconditioner", "pcg_amg_strength",
-                               "pcg_smoother", "pcg_guess", "pcg_guess_vectors"});
+                               "pcg_smoother", "pcg_guess", "pcg_guess_vectors",
+                               "pcg_tol_rule", "pcg_tol_min", "pcg_tol_max",
+                               "pcg_tol_safety", "pcg_tol_traction_factor",
+                               "pcg_tol_rate", "pcg_log_every"});
       c.qd.solver = Str(q, "cycle.qd", "solver", c.qd.solver);
       for (const char *k : {"pcg_rel_tol", "pcg_max_it", "pcg_preconditioner",
                             "pcg_amg_strength", "pcg_smoother", "pcg_guess",
-                            "pcg_guess_vectors"})
+                            "pcg_guess_vectors", "pcg_tol_rule", "pcg_tol_min",
+                            "pcg_tol_max", "pcg_tol_safety",
+                            "pcg_tol_traction_factor", "pcg_tol_rate", "pcg_log_every"})
       {
          MFEM_VERIFY(c.qd.solver == "pcg" || !q.contains(k), "[cycle.qd]." << k
                      << " needs [cycle.qd].solver = \"pcg\"");
@@ -1287,6 +1319,21 @@ inline CycleConfig CycleConfig::Load(const std::string &deck)
                   "\"projection\"");
       c.qd.pcg_guess_vectors = Int(q, "cycle.qd", "pcg_guess_vectors",
                                    c.qd.pcg_guess_vectors);
+      c.qd.pcg_tol_rule = Str(q, "cycle.qd", "pcg_tol_rule", c.qd.pcg_tol_rule);
+      for (const char *k : {"pcg_tol_min", "pcg_tol_max", "pcg_tol_safety",
+                            "pcg_tol_traction_factor", "pcg_tol_rate"})
+      {
+         MFEM_VERIFY(c.qd.pcg_tol_rule == "step_error" || !q.contains(k),
+                     "[cycle.qd]." << k << " needs [cycle.qd].pcg_tol_rule = "
+                     "\"step_error\"");
+      }
+      c.qd.pcg_tol_min = Real(q, "cycle.qd", "pcg_tol_min", c.qd.pcg_tol_min);
+      c.qd.pcg_tol_max = Real(q, "cycle.qd", "pcg_tol_max", c.qd.pcg_tol_max);
+      c.qd.pcg_tol_safety = Real(q, "cycle.qd", "pcg_tol_safety", c.qd.pcg_tol_safety);
+      c.qd.pcg_tol_traction_factor = Real(q, "cycle.qd", "pcg_tol_traction_factor",
+                                          c.qd.pcg_tol_traction_factor);
+      c.qd.pcg_tol_rate = Real(q, "cycle.qd", "pcg_tol_rate", c.qd.pcg_tol_rate);
+      c.qd.pcg_log_every = Int(q, "cycle.qd", "pcg_log_every", c.qd.pcg_log_every);
       c.qd.blr_tol = Real(q, "cycle.qd", "blr_tol", c.qd.blr_tol);
       c.qd.petsc_options = Str(q, "cycle.qd", "petsc_options", c.qd.petsc_options);
       c.qd.ts_atol = Real(q, "cycle.qd", "ts_atol", c.qd.ts_atol);
@@ -1364,6 +1411,23 @@ inline CycleConfig CycleConfig::Load(const std::string &deck)
       MFEM_VERIFY(c.qd.pcg_guess_vectors >= 1,
                   "[cycle.qd].pcg_guess_vectors must be >= 1, got "
                   << c.qd.pcg_guess_vectors);
+      MFEM_VERIFY(c.qd.pcg_tol_rule == "fixed" || c.qd.pcg_tol_rule == "step_error",
+                  "[cycle.qd].pcg_tol_rule must be \"fixed\" or \"step_error\", "
+                  "got \"" << c.qd.pcg_tol_rule << "\"");
+      MFEM_VERIFY(c.qd.pcg_tol_min > 0.0 && c.qd.pcg_tol_min <= c.qd.pcg_tol_max
+                  && c.qd.pcg_tol_max < 1.0,
+                  "[cycle.qd]: 0 < pcg_tol_min <= pcg_tol_max < 1 is needed, got "
+                  << c.qd.pcg_tol_min << " and " << c.qd.pcg_tol_max);
+      MFEM_VERIFY(c.qd.pcg_tol_safety > 0.0 && c.qd.pcg_tol_safety <= 1.0,
+                  "[cycle.qd].pcg_tol_safety must lie in (0, 1], got "
+                  << c.qd.pcg_tol_safety);
+      MFEM_VERIFY(c.qd.pcg_tol_traction_factor > 0.0,
+                  "[cycle.qd].pcg_tol_traction_factor must be > 0, got "
+                  << c.qd.pcg_tol_traction_factor);
+      MFEM_VERIFY(c.qd.pcg_tol_rate >= 0.0 && c.qd.pcg_tol_rate < 1.0,
+                  "[cycle.qd].pcg_tol_rate must lie in [0, 1), got " << c.qd.pcg_tol_rate);
+      MFEM_VERIFY(c.qd.pcg_log_every >= 0,
+                  "[cycle.qd].pcg_log_every must be >= 0, got " << c.qd.pcg_log_every);
       MFEM_VERIFY(!c.qd.green.enabled, "[cycle.qd] solver = \"pcg\" with "
                   "[cycle.qd.green]: the Green's function is a direct-solver "
                   "build; use one or the other");
@@ -1378,6 +1442,8 @@ inline CycleConfig CycleConfig::Load(const std::string &deck)
                "opening rule reads the elastic normal stress)");
    if (c.qd.Esdirk())
    {
+      MFEM_VERIFY(c.qd.pcg_tol_rule == "fixed", "[cycle.qd].pcg_tol_rule = \"step_error\" "
+                  "is not coded for integrator = \"esdirk\"");
       // option I, decisions P1, P2, P5, P6 (plan "Option I: implementation
       // and test plan"); a 3-D mesh is refused where the Green's function
       // is known (QDPhase::Setup)

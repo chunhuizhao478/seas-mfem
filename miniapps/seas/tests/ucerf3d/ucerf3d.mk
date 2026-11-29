@@ -25,7 +25,7 @@ seas_test_qd_pcg: $(TEST_QD_PCG_OBJ) $(CYCLE_LINK_OBJS)
 
 UQ1_ORDERS ?= 1
 UQ1_NPS ?= 1
-UQ2_REFUSALS = 1:pcg_rel_tol needs [cycle.qd].solver = "pcg"|2:pcg_rel_tol must lie in (0, 1)|3:pcg_max_it must be >= 1|4:pcg_amg_strength must lie in (0, 1)|5:pcg_smoother must be "default" or "l1_jacobi"|6:solver must be "mumps", "mumps_blr" or "pcg"|7:function is a direct-solver build; use one or the other|8:needs a symmetric positive definite K|9:QD PCG: no convergence in 2 iterations|10:pcg_preconditioner must be "amg" or "aux_h1"|11:pcg_amg_strength needs [cycle.qd].pcg_preconditioner|12:pcg_guess needs [cycle.qd].solver = "pcg"|13:pcg_guess must be "zero", "last" or "projection"|14:pcg_guess_vectors needs [cycle.qd].pcg_guess = "projection"|15:pcg_guess_vectors must be >= 1
+UQ2_REFUSALS = 1:pcg_rel_tol needs [cycle.qd].solver = "pcg"|2:pcg_rel_tol must lie in (0, 1)|3:pcg_max_it must be >= 1|4:pcg_amg_strength must lie in (0, 1)|5:pcg_smoother must be "default" or "l1_jacobi"|6:solver must be "mumps", "mumps_blr" or "pcg"|7:function is a direct-solver build; use one or the other|8:needs a symmetric positive definite K|9:QD PCG: no convergence in 2 iterations|10:pcg_preconditioner must be "amg" or "aux_h1"|11:pcg_amg_strength needs [cycle.qd].pcg_preconditioner|12:pcg_guess needs [cycle.qd].solver = "pcg"|13:pcg_guess must be "zero", "last" or "projection"|14:pcg_guess_vectors needs [cycle.qd].pcg_guess = "projection"|15:pcg_guess_vectors must be >= 1|16:pcg_tol_rule must be "fixed" or "step_error"|17:pcg_tol_min needs [cycle.qd].pcg_tol_rule = "step_error"|18:0 < pcg_tol_min <= pcg_tol_max < 1 is needed|19:is not coded for integrator = "esdirk"
 test-qd-pcg: seas_test_qd_pcg
 	@for p in $(UQ1_ORDERS); do for n in $(UQ1_NPS); do \
 	   $(MFEM_MPIEXEC) $(MFEM_MPIEXEC_NP) $$n ./seas_test_qd_pcg --order $$p || exit 1; \
@@ -66,6 +66,21 @@ test-qd-guess: seas_test_qd_guess
 	   --steps 2 --nseq 12 --vectors "$(UQ3_VECTORS)" --no-rerun
 
 .PHONY: test-qd-guess
+
+# Q1.3 (plan rev5 U-Q4): the tolerance rule and the restart.  U-Q3t: the QD
+# run of U-Q3 with fixed tolerances 1e-12 to 1e-6 and with [cycle.qd]
+# pcg_tol_rule = "step_error", every run to t = 1.5 s (4 ranks, about 5
+# minutes).  U-Q4: seas_fd_cycle_driver on T-bend_qd_pcg.toml (PCG,
+# projection guess, tolerance rule), 6 steps against 3 steps + restart: the
+# same bytes in every file and the same PCG iterations after the checkpoint
+# (1 rank, about 15 minutes).
+UQ4_TMP ?= $(or $(TMPDIR),/tmp)/seas_test_qd_pcg_restart
+test-qd-tol: seas_test_qd_guess seas_fd_cycle_driver
+	$(UQ3_RUN) $(UQ3_NP) ./seas_test_qd_guess --tol-study
+	OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MPIRUN="$(MFEM_MPIEXEC)" \
+	   tests/ucerf3d/test_qd_pcg_restart.sh tests/ucerf3d/configs/T-bend_qd_pcg.toml $(UQ4_TMP) 3 1
+
+.PHONY: test-qd-tol
 
 # P1.1 (plan rev5 U-N1, U-N2; Chunhui Zhao, 2026-11-25: "start P1"): the
 # averaged vertex normals on 3-D fault surfaces on 1, 2 and 4 ranks, the

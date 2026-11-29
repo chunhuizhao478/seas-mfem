@@ -353,6 +353,10 @@ public:
       MFEM_VERIFY(pre.sigma0.Size() == N, "QDPhase::Setup: " << pre.sigma0.Size()
                   << " sigma0 values for " << N << " owned fault DOFs");
       sigma0_ = pre.sigma0;
+      // [cycle.qd] pcg_tol_rule = "step_error": a and b / Dc per owned DOF
+      pcg_a_ = par.rs.a;
+      pcg_bdc_.SetSize(N);
+      for (int i = 0; i < N; i++) { pcg_bdc_(i) = par.rs.b(i) / par.rs.Dc(i); }
 
       Vector init_vel_dir(2);
       init_vel_dir(0) = 0.0;   // dip
@@ -1025,6 +1029,7 @@ public:
                   "TSSetApplicationContext failed");
       MFEM_VERIFY(TSSetPostStep(ts, &QDPhase::PostStepCallback_) == PETSC_SUCCESS,
                   "TSSetPostStep failed");
+      PcgRestart_(false);   // a new TS: the first step at pcg_rel_tol
       if (open_ && open_->Contact())
       {
          // [cycle.opening] mode = "contact" (D-B5): a non-finite stage state
@@ -1257,7 +1262,17 @@ public:
       MFEM_VERIFY(TSRestartStep(ts) == PETSC_SUCCESS, "TSRestartStep failed");
       // option I: a restarted run has no LU factor either
       if (imp_) { imp_->DropFactor(); }
+      // solver = "pcg": a restarted run has no guess basis and no tolerance
+      // of the step before either, so the run that goes on drops both here
+      PcgRestart_(true);
    }
+
+   /// solver = "pcg": the solver (null with a direct solver or before the
+   /// first assembly).
+   const QDPCGSolver *Pcg() const { return dom_->GetQDPCGSolver(); }
+   /// [cycle.qd] pcg_tol_rule = "step_error": the tolerance the rule gave
+   /// for the next step's solves.
+   real_t PcgNextTol() const { return pcg_tol_next_; }
 
    /// Steps until t_final, max_steps, or `mon` returns false.  t and dt
    /// return the final time and the next step size.
@@ -2158,11 +2173,138 @@ private:
             }
          }
       }
+      PetscReal dt_next = 0.0;
+      PetscCall(TSGetTimeStep(ts, &dt_next));
+      self->PcgAfterStep_(static_cast<long>(step), static_cast<real_t>(dt_next));
       if (!self->CallMonitor_(static_cast<int>(step), static_cast<real_t>(t)))
       {
          PetscCall(TSSetConvergedReason(ts, TS_CONVERGED_USER));
       }
       PetscFunctionReturn(PETSC_SUCCESS);
+   }
+
+   /// solver = "pcg": back to the deck's pcg_rel_tol (a new TS, a switch
+   /// back, a checkpoint); `guess`: also forget the initial guess, so that a
+   /// run restarted from the checkpoint makes the same solves (Q1.3, U-Q4).
+   void PcgRestart_(bool guess)
+   {
+      const QDPCGSolver *pcg = dom_ ? Pcg() : nullptr;
+      if (!pcg) { return; }
+      pcg->SetRelTol(cfg_.qd.pcg_rel_tol);
+      pcg_tol_next_ = cfg_.qd.pcg_rel_tol;
+      if (guess) { const_cast<QDPCGSolver *>(pcg)->ResetGuess(); }
+      // the next [QD-PCG] line counts from here (a restarted run's set-up
+      // solves are not the step's)
+      pcg_it0_ = pcg->TotalIterations();
+      pcg_n0_ = pcg->NumSolves();
+      pcg_sec0_ = pcg->TotalSeconds();
+   }
+
+   /// solver = "pcg", after each accepted step of the explicit integrator
+   /// (plan rev5, Q1.3): the [QD-PCG] log line of the step, and with
+   /// pcg_tol_rule = "step_error" the tolerance of the next step's solves.
+   ///
+   /// The rule.  A solve to relative residual tol leaves a fault traction
+   /// error of at most  dT = C tol Tmax  (C = pcg_tol_traction_factor, Tmax
+   /// the largest elastic traction of the last stage; U-Q1 measured C up to
+   /// 56).  Friction turns it into a slip-rate error  dV_i = s_i dT  with
+   ///   s_i = min(V_i / (a_i sigma_i), 1 / eta)        (dV/dtau of the law,
+   ///                                                    capped by radiation)
+   /// and over a step dt into a slip error dt s_i dT and a state error
+   /// dt (b_i / Dc_i) s_i dT.  Both stay below theta ts_atol (theta =
+   /// pcg_tol_safety) when
+   ///   tol = theta ts_atol / (C Tmax dt max_i [s_i max(1, b_i / Dc_i)])
+   /// The slip rate itself is not integrated, so the step control does not
+   /// see its error: dV_i / V_i = dT / (a_i sigma_i) (same cap).  It stays
+   /// below eps = pcg_tol_rate (0 = no such limit) when
+   ///   tol = eps / (C Tmax max_i [min(1 / (a_i sigma_i), 1 / (eta V_i))])
+   /// The smaller of the two is taken and
+   /// clamped to [pcg_tol_min, pcg_tol_max].  sigma_i is the law's normal
+   /// stress of the last stage (elastic change, relaxation and floor
+   /// included); open DOFs and DOFs with sigma_i <= 0 carry no friction and
+   /// are left out.  Collective.
+   void PcgAfterStep_(long step, real_t dt_next)
+   {
+      const QDPCGSolver *pcg = Pcg();
+      if (!pcg) { return; }
+      const real_t tol_used = pcg->RelTol();
+      real_t Tmax = 0.0, smax = 0.0, rmax = 0.0;
+      bool by_rate = false;
+      const bool rule = (cfg_.qd.pcg_tol_rule == "step_error");
+      if (rule)
+      {
+         const int N = fault_->NumNodes();
+         const Vector &V = fault_->GetSlipRate();
+         const Vector &T = op_->GetTraction();
+         V.HostRead();
+         T.HostRead();
+         Vector sn;
+         SigmaN(sn);
+         const Vector *red = relax_ ? &relax_->Reduction() : nullptr;
+         real_t loc[3] = {0.0, 0.0, 0.0};
+         for (int i = 0; i < N; i++)
+         {
+            loc[0] = std::max(loc[0], std::hypot(T(2 * i), T(2 * i + 1)));
+            if (open_ && open_->IsOpen(i)) { continue; }
+            real_t sig = sn(i) - (red ? (*red)(i) : 0.0);
+            if (cfg_.sigma_n_floor > 0.0) { sig = std::max(sig, cfg_.sigma_n_floor); }
+            if (!(sig > 0.0)) { continue; }
+            const real_t Vi = std::hypot(V(2 * i), V(2 * i + 1));
+            real_t s = Vi / (pcg_a_(i) * sig), q = real_t(1.0) / (pcg_a_(i) * sig);
+            if (eta_ > 0.0)
+            {
+               s = std::min(s, real_t(1.0) / eta_);
+               if (Vi > 0.0) { q = std::min(q, real_t(1.0) / (eta_ * Vi)); }
+            }
+            loc[1] = std::max(loc[1], s * std::max(real_t(1.0), pcg_bdc_(i)));
+            loc[2] = std::max(loc[2], q);
+         }
+         real_t glob[3] = {0.0, 0.0, 0.0};
+         MPI_Allreduce(loc, glob, 3, MPITypeMap<real_t>::mpi_type, MPI_MAX, mpi_.GetComm());
+         Tmax = glob[0];
+         smax = glob[1];
+         rmax = glob[2];
+         const real_t den = cfg_.qd.pcg_tol_traction_factor * Tmax * dt_next * smax;
+         real_t tol = cfg_.qd.pcg_tol_max;
+         if (den > 0.0 && std::isfinite(den))
+         {
+            tol = cfg_.qd.pcg_tol_safety * cfg_.qd.ts_atol / den;
+         }
+         const real_t den_r = cfg_.qd.pcg_tol_traction_factor * Tmax * rmax;
+         if (cfg_.qd.pcg_tol_rate > 0.0 && den_r > 0.0 && std::isfinite(den_r)
+             && cfg_.qd.pcg_tol_rate / den_r < tol)
+         {
+            tol = cfg_.qd.pcg_tol_rate / den_r;
+            by_rate = true;
+         }
+         tol = std::min(std::max(tol, cfg_.qd.pcg_tol_min), cfg_.qd.pcg_tol_max);
+         pcg_tol_next_ = tol;
+         pcg->SetRelTol(tol);
+      }
+      const long long its = pcg->TotalIterations() - pcg_it0_;
+      const long long n = pcg->NumSolves() - pcg_n0_;
+      const double sec = pcg->TotalSeconds() - pcg_sec0_;
+      pcg_it0_ = pcg->TotalIterations();
+      pcg_n0_ = pcg->NumSolves();
+      pcg_sec0_ = pcg->TotalSeconds();
+      if (cfg_.qd.pcg_log_every > 0 && step % cfg_.qd.pcg_log_every == 0 && mpi_.Rank() == 0)
+      {
+         std::ostringstream o;
+         o << "  [QD-PCG] step " << step << ": " << n << " solves, " << its << " iterations ("
+           << std::fixed << std::setprecision(1) << (n ? double(its) / double(n) : 0.0)
+           << " per solve), " << std::setprecision(3) << (n ? sec / double(n) : 0.0)
+           << " s per solve (rank 0), rel_tol " << std::scientific << std::setprecision(2)
+           << static_cast<double>(tol_used);
+         if (rule)
+         {
+            o << ", next " << static_cast<double>(pcg_tol_next_) << " (dt "
+              << static_cast<double>(dt_next) << " s, Tmax " << static_cast<double>(Tmax)
+              << " Pa, sensitivity " << static_cast<double>(smax) << " m/s/Pa, set by the "
+              << (by_rate ? "slip-rate" : "step-error") << " limit)";
+         }
+         if (pcg->Config().guess == "projection") { o << ", basis " << pcg->GuessBasisSize(); }
+         std::cout << o.str() << std::endl;
+      }
    }
 
    std::unique_ptr<PetscODESolver> ode_;
@@ -2204,6 +2346,10 @@ private:
    std::unique_ptr<PBP5SEASOp> op_;
    Vector state_;
    Vector sigma0_;   ///< sigma0 per owned fault DOF (Setup), for SigmaN
+   Vector pcg_a_, pcg_bdc_;         ///< a and b / Dc per owned DOF (PcgAfterStep_)
+   real_t pcg_tol_next_ = 0.0;      ///< solver = "pcg": tolerance of the next step
+   long long pcg_it0_ = 0, pcg_n0_ = 0;   ///< solver counters at the last log line
+   double pcg_sec0_ = 0.0;
    std::unique_ptr<NormalStressRelaxation> relax_;   ///< [cycle.relaxation] or null
    std::unique_ptr<OpenSetQD> open_;                ///< [cycle.opening] or null
    mutable Vector gap_refresh_;                     ///< Displacement(), contact

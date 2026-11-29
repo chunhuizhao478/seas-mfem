@@ -256,6 +256,7 @@ public:
          amg->Setup(b, x);
          prec_.reset(amg);
       }
+      rel_tol_ = config.rel_tol;
       cg_.SetRelTol(config.rel_tol);
       cg_.SetAbsTol(0.0);
       cg_.SetMaxIter(config.max_it);
@@ -275,8 +276,15 @@ public:
       {
          record_->push_back(b);
       }
-      if (config_.guess != "zero") { MultWithGuess_(b, x); return; }
+      const double w0 = MPI_Wtime();
+      if (config_.guess != "zero")
+      {
+         MultWithGuess_(b, x);
+         total_seconds_ += MPI_Wtime() - w0;
+         return;
+      }
       cg_.Mult(b, x);
+      total_seconds_ += MPI_Wtime() - w0;
       last_iterations_ = cg_.GetNumIterations();
       last_rel_norm_ = cg_.GetFinalRelNorm();
       total_iterations_ += last_iterations_;
@@ -284,9 +292,22 @@ public:
       MFEM_VERIFY(cg_.GetConverged(),
                   "QD PCG: no convergence in " << config_.max_it
                   << " iterations (relative residual " << last_rel_norm_
-                  << ", rel_tol " << config_.rel_tol << ", solve "
+                  << ", rel_tol " << rel_tol_ << ", solve "
                   << num_solves_ << ")");
    }
+
+   /// The relative tolerance of the next solves (plan rev5, Q1.3: the QD
+   /// phase sets it from the step error; config.rel_tol at construction).
+   void SetRelTol(double rel_tol) const
+   {
+      MFEM_VERIFY(rel_tol > 0.0 && rel_tol < 1.0,
+                  "QD PCG: rel_tol must lie in (0, 1), got " << rel_tol);
+      rel_tol_ = rel_tol;
+      if (config_.guess == "zero") { cg_.SetRelTol(rel_tol); }
+   }
+   double RelTol() const { return rel_tol_; }
+   /// Wall seconds inside Mult since construction (this rank).
+   double TotalSeconds() const { return total_seconds_; }
 
    /// Forget the last solution and the projection basis: the next solve
    /// starts from zero.
@@ -366,7 +387,7 @@ private:
       }
       // K e = r0 from e = 0, to rel_tol ||b||
       cg_.SetRelTol(0.0);
-      cg_.SetAbsTol(config_.rel_tol * nb);
+      cg_.SetAbsTol(rel_tol_ * nb);
       e_ = 0.0;
       cg_.Mult(r_, e_);
       last_iterations_ = cg_.GetNumIterations();
@@ -376,7 +397,7 @@ private:
       MFEM_VERIFY(cg_.GetConverged(),
                   "QD PCG: no convergence in " << config_.max_it
                   << " iterations (relative residual " << last_rel_norm_
-                  << ", rel_tol " << config_.rel_tol << ", guess \""
+                  << ", rel_tol " << rel_tol_ << ", guess \""
                   << config_.guess << "\" left " << last_guess_rel_norm_
                   << ", solve " << num_solves_ << ")");
       x += e_;
@@ -426,6 +447,8 @@ private:
    mutable bool have_last_ = false;
    mutable std::vector<Vector> W_, KW_;   // w_i . K w_j = delta_ij
    mutable double last_guess_rel_norm_ = 1.0;
+   mutable double rel_tol_ = 0.0;         // config_.rel_tol until SetRelTol
+   mutable double total_seconds_ = 0.0;
    mutable std::vector<Vector> *record_ = nullptr;   // RecordRightHandSides
    mutable int record_max_ = 0;
    mutable int last_iterations_ = 0;

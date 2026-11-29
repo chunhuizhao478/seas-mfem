@@ -4,7 +4,7 @@
 //   mpirun -np N ./seas_test_qd_pcg [--mesh FILE] [--order P] [--nrhs K]
 //          [--tol T] [--precs "amg aux_h1"] [--strength S]
 //          [--smoother default|l1_jacobi]
-//   mpirun -np 1 ./seas_test_qd_pcg --refuse N        (must abort, N = 1..15)
+//   mpirun -np 1 ./seas_test_qd_pcg --refuse N        (must abort, N = 1..19)
 //
 // U-Q1 (default run): on the T-plane mesh (ucerf3d/mesh/T-plane.msh; walls 5
 //   Dirichlet with the BP5 loading, top 1 natural, bottom 2 and the creep
@@ -29,6 +29,9 @@
 //  12 pcg_guess with solver = "mumps"      13 pcg_guess = "previous"
 //  14 pcg_guess_vectors with pcg_guess = "last"
 //  15 pcg_guess_vectors = 0                 (12 to 15: Q1.2)
+//  16 pcg_tol_rule = "auto"                17 pcg_tol_min with pcg_tol_rule = "fixed"
+//  18 pcg_tol_min > pcg_tol_max            19 pcg_tol_rule = "step_error" with
+//     integrator = "esdirk"                   (16 to 19: Q1.3)
 //   The make target checks each exit code and message.
 //
 // Exit code 0 when every check passes.
@@ -167,7 +170,7 @@ cycle::CycleConfig LoadText(const std::string &tag, const std::string &text)
 
 int Refuse(int n, const std::string &mesh_file)
 {
-   if ((n >= 1 && n <= 7) || (n >= 10 && n <= 15))
+   if ((n >= 1 && n <= 7) || (n >= 10 && n <= 19))
    {
       const std::string deck = DropQDKey(ReadFile(kDeck), "solver");
       std::string q;
@@ -188,6 +191,12 @@ int Refuse(int n, const std::string &mesh_file)
          case 14: q = "solver = \"pcg\"\npcg_guess = \"last\"\npcg_guess_vectors = 4"; break;
          case 15: q = "solver = \"pcg\"\npcg_guess = \"projection\"\n"
                       "pcg_guess_vectors = 0"; break;
+         case 16: q = "solver = \"pcg\"\npcg_tol_rule = \"auto\""; break;
+         case 17: q = "solver = \"pcg\"\npcg_tol_min = 1e-11"; break;
+         case 18: q = "solver = \"pcg\"\npcg_tol_rule = \"step_error\"\n"
+                      "pcg_tol_min = 1e-5\npcg_tol_max = 1e-7"; break;
+         case 19: q = "solver = \"pcg\"\npcg_tol_rule = \"step_error\"\n"
+                      "integrator = \"esdirk\""; break;
       }
       std::string text = WithQD(n == 7 ? DropQDKey(deck, "operators") : deck, q);
       if (n == 7) { text += "\n[cycle.qd.green]\n"; }
@@ -196,7 +205,7 @@ int Refuse(int n, const std::string &mesh_file)
       if (myrank == 0) { std::cout << "--refuse " << n << ": the deck was accepted\n"; }
       return 0;
    }
-   MFEM_VERIFY(n == 8 || n == 9, "--refuse N: N = 1..15");
+   MFEM_VERIFY(n == 8 || n == 9, "--refuse N: N = 1..19");
    Mesh smesh(mesh_file.c_str(), 1, 1);
    ParMesh pmesh(comm, smesh);
    smesh.Clear();
@@ -237,7 +246,7 @@ int main(int argc, char *argv[])
    args.AddOption(&strength, "-s", "--strength", "AMG strength threshold.");
    args.AddOption(&smoother, "-x", "--smoother", "default or l1_jacobi.");
    args.AddOption(&seed, "-r", "--seed", "Random seed.");
-   args.AddOption(&refuse, "-R", "--refuse", "Refusal case 1..15 (must abort).");
+   args.AddOption(&refuse, "-R", "--refuse", "Refusal case 1..19 (must abort).");
    args.AddOption(&reference, "-ref", "--reference",
                   "mumps (U-Q1) or none (timing only, for meshes whose MUMPS "
                   "factor does not fit: checks |b - K u|/|b| <= 10 x tol).");

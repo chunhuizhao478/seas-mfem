@@ -32,6 +32,17 @@
 //   slip, state and slip rate within --run-tol of the zero-guess run
 //   (relative, max norm), total PCG iterations reported.
 //
+// U-Q3t (--tol-study, Q1.3): the tolerance rule [cycle.qd] pcg_tol_rule =
+//   "step_error" against fixed tolerances.  The QD run (projection guess)
+//   with pcg_rel_tol = 1e-12 (the reference), 1e-10, 1e-8 and 1e-6 fixed,
+//   then with the rule (first step at 1e-10), each to the same time
+//   --t-final (default 1.5 s).  Reported for each: steps,
+//   rejections, PCG iterations, the tolerances the rule chose, and the
+//   fault state and slip rate against the reference.  Pass: the rule's run
+//   (with and without the slip-rate limit pcg_tol_rate) has the
+//   reference's steps and rejections, its fault state within pcg_tol_safety
+//   x ts_atol and its slip rate within pcg_tol_rate.  With --tol-study U-Q3 and U-Q3r are skipped.
+//
 // Exit code 0 when every check passes.
 
 #include "mfem.hpp"
@@ -99,7 +110,7 @@ struct RunOut
    Vector state, V;
    int steps = 0, rejections = 0;
    long long iterations = 0, solves = 0;
-   real_t t = 0.0;
+   real_t t = 0.0, tol_lo = 0.0, tol_hi = 0.0;
    double seconds = 0.0;
 };
 
@@ -108,7 +119,7 @@ struct RunOut
 /// the phase still alive.
 RunOut RunQD(ParMesh &pmesh, MPIContext &mpi, const cycle::CycleConfig &cfg, int steps,
              std::vector<Vector> *rec, int nseq,
-             const std::function<void(cycle::QDPhase &)> &after)
+             const std::function<void(cycle::QDPhase &)> &after, real_t t_final = 1.0e30)
 {
    RunOut r;
    cycle::QDPhase qd(pmesh, mpi, cfg);
@@ -130,7 +141,13 @@ RunOut RunQD(ParMesh &pmesh, MPIContext &mpi, const cycle::CycleConfig &cfg, int
    real_t t = 0.0, dt = cfg.dt_init;
    MPI_Barrier(comm);
    const double w0 = MPI_Wtime();
-   qd.Run(t, dt, 1.0e30, steps, [](int, real_t) { return true; });
+   r.tol_lo = r.tol_hi = pcg->RelTol();
+   qd.Run(t, dt, t_final, steps, [&](int, real_t)
+   {
+      r.tol_lo = std::min(r.tol_lo, static_cast<real_t>(pcg->RelTol()));
+      r.tol_hi = std::max(r.tol_hi, static_cast<real_t>(pcg->RelTol()));
+      return true;
+   });
    r.seconds = MPI_Wtime() - w0;
    pcg->RecordRightHandSides(nullptr, 0);
    r.state = qd.State();
@@ -152,9 +169,9 @@ int main(int argc, char *argv[])
    myrank = Mpi::WorldRank();
    const char *deck = "tests/ucerf3d/configs/T-bend_qd_patch.toml";
    const char *prec = "aux_h1", *vectors = "8";
-   real_t tol = 1e-10, run_tol = 1e-6;
+   real_t tol = 1e-10, run_tol = 1e-6, t_final = 1.5;
    int steps = 8, nseq = 50;
-   bool rerun = true, verbose = false;
+   bool rerun = true, verbose = false, tol_study = false;
    OptionsParser args(argc, argv);
    args.AddOption(&deck, "-d", "--deck", "The cycle deck of the QD run.");
    args.AddOption(&prec, "-p", "--prec", "amg or aux_h1.");
@@ -164,6 +181,10 @@ int main(int argc, char *argv[])
    args.AddOption(&vectors, "-v", "--vectors", "Basis sizes M of the projection guess.");
    args.AddOption(&run_tol, "-rt", "--run-tol", "U-Q3r: bound on the runs' fault fields.");
    args.AddOption(&rerun, "-rr", "--rerun", "-nrr", "--no-rerun", "Run U-Q3r.");
+   args.AddOption(&tol_study, "-ts", "--tol-study", "-nts", "--no-tol-study",
+                  "U-Q3t: the tolerance rule against fixed tolerances (Q1.3).");
+   args.AddOption(&t_final, "-tf", "--t-final",
+                  "U-Q3t: every run ends at this time (s), so the states compare at one time.");
    args.AddOption(&verbose, "-vb", "--verbose", "-nvb", "--no-verbose",
                   "Print each solve as it ends.");
    args.Parse();
@@ -177,6 +198,7 @@ int main(int argc, char *argv[])
    cfg.qd.pcg_rel_tol = tol;
    cfg.qd.pcg_preconditioner = prec;
    cfg.qd.pcg_guess = "zero";
+   cfg.qd.pcg_log_every = verbose ? 1 : 0;
    MFEMInitializePetsc(&argc, &argv, cfg.qd.petsc_options.c_str(), NULL);
    {
       std::unique_ptr<Mesh> smesh = cycle::LoadScaledMesh(cfg.shared.mesh.path, cfg.mesh_scale);
@@ -190,6 +212,59 @@ int main(int argc, char *argv[])
                    << " QD steps, " << nseq << " right-hand sides" << std::endl;
       }
 
+      if (tol_study)
+      {
+         if (myrank == 0)
+         {
+            std::cout << "\n=== U-Q3t: the tolerance rule against fixed tolerances (projection "
+                      << "guess, ts_atol " << cfg.qd.ts_atol << ") ===" << std::endl;
+         }
+         cycle::CycleConfig c = cfg;
+         c.qd.pcg_guess = "projection";
+         struct Case { const char *name; real_t tol; bool rule; };
+         const Case cases[] = {{"fixed 1e-12", 1e-12, false}, {"fixed 1e-10", 1e-10, false},
+                               {"fixed 1e-8", 1e-8, false}, {"fixed 1e-6", 1e-6, false},
+                               {"rule, no rate limit", 1e-10, true},
+                               {"step_error", 1e-10, true}};
+         RunOut ref;
+         for (const Case &k : cases)
+         {
+            c.qd.pcg_rel_tol = k.tol;
+            c.qd.pcg_tol_rule = k.rule ? "step_error" : "fixed";
+            const bool no_rate = (std::string(k.name) != "step_error");
+            c.qd.pcg_tol_rate = no_rate ? 0.0 : cfg.qd.pcg_tol_rate;
+            const RunOut r = RunQD(pmesh, mpi, c, 1000000, nullptr, 0, nullptr, t_final);
+            if (&k == &cases[0]) { ref = r; }
+            MFEM_VERIFY(r.t == t_final, "U-Q3t: the run ended at t = " << r.t << " s, not at "
+                        << t_final << " s");
+            const real_t es = RelInf(r.state, ref.state), ev = RelInf(r.V, ref.V);
+            if (myrank == 0)
+            {
+               std::printf("  %-20s steps %d, rejections %d, t = %.9e s, %lld solves, %lld "
+                           "iterations (%.1f per solve), %.1f s, tol %.1e to %.1e | state "
+                           "%.2e, slip rate %.2e against the reference\n", k.name, r.steps,
+                           r.rejections, double(r.t), r.solves, r.iterations,
+                           double(r.iterations) / double(r.solves), r.seconds,
+                           double(r.tol_lo), double(r.tol_hi), double(es), double(ev));
+               std::fflush(stdout);
+            }
+            if (!k.rule || no_rate) { continue; }
+            Check("rule: steps and rejections of the reference",
+                  r.steps == ref.steps && r.rejections == ref.rejections,
+                  std::to_string(r.steps) + " steps, " + std::to_string(r.rejections)
+                  + " rejections");
+            const real_t sb = cfg.qd.pcg_tol_safety * cfg.qd.ts_atol;
+            Check("rule: fault state (slip, psi)", es <= sb,
+                  "max rel diff " + Sci(es) + ", bound pcg_tol_safety x ts_atol = " + Sci(sb));
+            Check("rule: slip rate", ev <= cfg.qd.pcg_tol_rate,
+                  "max rel diff " + Sci(ev) + ", bound pcg_tol_rate = "
+                  + Sci(cfg.qd.pcg_tol_rate));
+            Check("rule: the tolerance moved", r.tol_hi > r.tol_lo,
+                  Sci(r.tol_lo) + " to " + Sci(r.tol_hi));
+         }
+      }
+      else
+      {
       // ---- the QD run with the zero guess; its first nseq right-hand sides
       std::vector<Vector> b;
       struct Row { std::string name; long long its = 0; double sec = 0.0; int max_it = 0; };
@@ -344,6 +419,7 @@ int main(int argc, char *argv[])
                   "rel diff " + Sci(et) + ", bound " + Sci(run_tol));
          }
       }
+      }   // !tol_study
    }
    MFEMFinalizePetsc();
    if (myrank == 0)
