@@ -58,14 +58,16 @@
 //            host default, and the device default at p = 1.  On a GH200 at
 //            p = 2 it needs more than 255 registers and spills (nvcc
 //            -Xptxas -v).
-//   team     a team of threads per element, 2 to 8 elements per block
+//   team     a team of threads per element, 1 to 8 elements per block
 //            (TeamElement): the values staged in shared memory, a thread per
 //            quadrature point and side, then a thread per row; 52 to 78
-//            registers, no spills.  The device default at p = 2, with 2
-//            elements per block.
-// The device defaults are the faster layouts of the D2 microbenchmark on a
-// GH200 (job 1084877, TPV205 1000 m): at p = 1 the element layout, at p = 2
-// the team with 2 elements per block.
+//            registers at p = 2, no spills.  The device default at p >= 2,
+//            with 2 elements per block where the block fits (p <= 4), else 1.
+// The device defaults at p = 1 and 2 are the faster layouts of the D2
+// microbenchmark on a GH200 (job 1084877, TPV205 1000 m): at p = 1 the
+// element layout, at p = 2 the team with 2 elements per block.  At p >= 3
+// the team is the default by the same reasoning (the element layout's rows
+// do not fit in registers); it has not been timed on a GPU there.
 // The halo is u (and v) on the DOFs of the face-neighbour elements, packed
 // together in one message per neighbour rank (MFEM's face-neighbour tables,
 // as ParGridFunction::ExchangeFaceNbrData), device buffers when MPI is GPU
@@ -77,7 +79,15 @@
 // at the volume points and, for each local face and orientation of a tet
 // (64 lf + ori, Mesh::GetLocalFaceTransformation), at the face points.
 //
-// Scope: tetrahedra (the Nitsche path), uniform order p = 1 or 2, an order-0
+// Orders (wave plan rev7, phase K1): the kernels are templates on p and are
+// instantiated for p = 1 to 6.  The point counts per order (Tet<P>) are those
+// of MFEM's rules, checked against the rules at construction.  The shared
+// memory of a team block grows with p (Team<P>::Bytes): one element per block
+// fits the 48 KB of a CUDA block up to p = 5, and at p = 6 without
+// Kelvin-Voigt; p = 6 with Kelvin-Voigt (51.3 KB) has no team block here (the
+// element layout covers it).
+//
+// Scope: tetrahedra (the Nitsche path), uniform order p = 1 to 6, an order-0
 // L2 material (NitscheMaterialSample), Kelvin-Voigt moduli proportional to
 // the elastic ones per element (lambda_eta / lambda = mu_eta / mu = beta_e,
 // as SetKelvinVoigt builds them); the constructor refuses anything else.
@@ -139,12 +149,19 @@ MFEM_HOST_DEVICE inline void ToReference(const real_t S[3][3], const real_t *Jin
       }
 }
 
+/// Highest order of the kernels, and the points of MFEM's rules per order
+/// (index p): the tet rule of order 2(p-1) and the triangle rule of order 2p.
+/// BuildTables_ checks them against IntRules.
+constexpr int kMaxOrder = 6;
+constexpr int kTetPoints[kMaxOrder + 1] = {0, 1, 4, 11, 24, 43, 126};
+constexpr int kTriPoints[kMaxOrder + 1] = {0, 3, 6, 12, 16, 25, 33};
+
 /// Element nodes of a tet of order P.
 template <int P> struct Tet
 {
    static constexpr int ND = (P + 1) * (P + 2) * (P + 3) / 6;
-   static constexpr int NQV = (P == 1) ? 1 : 4;   ///< tet rule of order 2(P-1)
-   static constexpr int NQF = (P == 1) ? 3 : 6;   ///< triangle rule of order 2P
+   static constexpr int NQV = kTetPoints[P];   ///< tet rule of order 2(P-1)
+   static constexpr int NQF = kTriPoints[P];   ///< triangle rule of order 2P
 };
 
 /// Reference gradient Gr[c][r] = sum_k (u + beta v)[c][k] dphi_k/dxi_r of an
@@ -314,12 +331,16 @@ template <int P> struct Team
    static constexpr int N1 = NQV + 8 * NQT;   ///< phase 1 items
    static constexpr int TX = (N1 > NV ? N1 : NV) > 4 * NQF ? (N1 > NV ? N1 : NV) : 4 * NQF;
    /// Shared memory of a block of BZ elements (Team_'s arrays), and whether
-   /// it fits the 48 KB of static shared memory of a CUDA block.
+   /// it fits the 48 KB of static shared memory of a CUDA block and the
+   /// block's TX BZ threads its 1024.
    static constexpr long Bytes(int NM, int BZ)
    {
       return long(sizeof(real_t)) * BZ * (5 * NM * NV + NPT * 12 + 8 * NQT * 3);
    }
-   static constexpr bool Fits(int NM, int BZ) { return Bytes(NM, BZ) <= 48 * 1024; }
+   static constexpr bool Fits(int NM, int BZ)
+   {
+      return Bytes(NM, BZ) <= 48 * 1024 && TX * BZ <= 1024;
+   }
 };
 
 /// One element in the team layout (a team of threads per element, the
@@ -483,7 +504,7 @@ public:
    enum Pass { kVolume = 1, kFaces = 2, kAll = 3 };
    /// Kernel layout: a thread per element (registers), or a team of threads
    /// per element (shared memory, TeamElement).  kAuto: on a device the team
-   /// at p = 2 and a thread per element at p = 1 (header), a thread per
+   /// at p >= 2 and a thread per element at p = 1 (header), a thread per
    /// element on the host.  Same terms, sums in another order (round-off).
    enum Layout { kAuto = 0, kElement = 1, kTeam = 2 };
 
@@ -508,8 +529,8 @@ public:
                   "NitscheSipgOperator: the space must be vdim 3, byNODES");
       ne_ = pm.GetNE();
       order_ = fes.GetMaxElementOrder();
-      MFEM_VERIFY(order_ == 1 || order_ == 2, "NitscheSipgOperator: order " << order_
-                  << "; the kernels cover p = 1 and 2");
+      MFEM_VERIFY(order_ >= 1 && order_ <= sipg_mf::kMaxOrder, "NitscheSipgOperator: order "
+                  << order_ << "; the kernels cover p = 1 to " << sipg_mf::kMaxOrder);
       nd_ = (order_ + 1) * (order_ + 2) * (order_ + 3) / 6;
       nsc_ = fes.GetNDofs();
       MFEM_VERIFY(nsc_ == ne_ * nd_, "NitscheSipgOperator: " << nsc_ << " scalar DOFs for "
@@ -769,13 +790,13 @@ public:
    double Flops(bool with_kv, int pass = kAll) const
    {
       const double nd = nd_, dz = with_kv ? 1.0 : 0.0, nm = with_kv ? 2.0 : 1.0;
-      const double nqv = (order_ == 1) ? 1 : 4, nqf = (order_ == 1) ? 3 : 6;
+      const double nqv = nqv_, nqf = nqf_;
       // gradient (z = u + beta v and 3 multiply-adds per node and component),
       // J^-1 (45), stress (24)
       const double grad = 2.0 * 3.0 * nd * (3.0 + dz) + 45.0 + 24.0;
       const double vol = nqv * (grad + 55.0 + 18.0 * nd);   // J^-T (55), residual
       // per side: the stress traces of both sides and the flux (45), per
-      // point at p = 2, once per side at p = 1; per point: the value traces,
+      // point at p >= 2, once per side at p = 1; per point: the value traces,
       // jumps, flux and symmetry stress (75), J^-T (54), residual (24 nd)
       auto side = [&](bool nbr) {
          const double ntr = nbr ? 2.0 : 1.0;
@@ -789,22 +810,57 @@ public:
    }
    /// Time the halo wait (StageTimers::DynHaloWait; null: off).
    void SetStageTimers(StageTimers *timers) { timers_ = timers; }
+   /// Shared memory (bytes) of a team block of team_batch elements for K u
+   /// (with_kv false) or K u + K_eta v.
+   long TeamBatchBytes(int team_batch, bool with_kv) const
+   {
+      const int nm = with_kv ? 2 : 1;
+      switch (order_)
+      {
+         case 1: return sipg_mf::Team<1>::Bytes(nm, team_batch);
+         case 2: return sipg_mf::Team<2>::Bytes(nm, team_batch);
+         case 3: return sipg_mf::Team<3>::Bytes(nm, team_batch);
+         case 4: return sipg_mf::Team<4>::Bytes(nm, team_batch);
+         case 5: return sipg_mf::Team<5>::Bytes(nm, team_batch);
+         default: return sipg_mf::Team<6>::Bytes(nm, team_batch);
+      }
+   }
    /// Whether the team layout takes team_batch elements per block for K u
    /// (with_kv false) or K u + K_eta v: 8 at p = 2 with Kelvin-Voigt needs
    /// 49.9 KB of shared memory, over the 48 KB of a CUDA block.
    bool TeamBatchFits(int team_batch, bool with_kv) const
    {
       const int nm = with_kv ? 2 : 1;
-      return (order_ == 1) ? sipg_mf::Team<1>::Fits(nm, team_batch)
-                           : sipg_mf::Team<2>::Fits(nm, team_batch);
+      switch (order_)
+      {
+         case 1: return sipg_mf::Team<1>::Fits(nm, team_batch);
+         case 2: return sipg_mf::Team<2>::Fits(nm, team_batch);
+         case 3: return sipg_mf::Team<3>::Fits(nm, team_batch);
+         case 4: return sipg_mf::Team<4>::Fits(nm, team_batch);
+         case 5: return sipg_mf::Team<5>::Fits(nm, team_batch);
+         default: return sipg_mf::Team<6>::Fits(nm, team_batch);
+      }
+   }
+   /// The elements per block the team layout runs with: with kTeam the batch
+   /// of SetLayout as given (a block that does not fit stops the product);
+   /// with kAuto the largest of 8, 4, 2, 1 that is not above that batch and
+   /// fits (0: none fits, p = 6 with Kelvin-Voigt).
+   int TeamBatchInUse(bool with_kv) const
+   {
+      if (layout_ != kAuto) { return team_batch_; }
+      for (int bz = team_batch_; bz >= 1; bz /= 2)
+      {
+         if (TeamBatchFits(bz, with_kv)) { return bz; }
+      }
+      return 0;
    }
    /// Kernel layout, and the elements per thread block of the team layout
-   /// (2, 4 or 8; see TeamBatchFits).
+   /// (1, 2, 4 or 8; see TeamBatchFits and TeamBatchInUse).
    void SetLayout(Layout layout, int team_batch = 2)
    {
-      MFEM_VERIFY(team_batch == 2 || team_batch == 4 || team_batch == 8,
+      MFEM_VERIFY(team_batch == 1 || team_batch == 2 || team_batch == 4 || team_batch == 8,
                   "NitscheSipgOperator::SetLayout: team batch " << team_batch
-                  << " is not 2, 4 or 8");
+                  << " is not 1, 2, 4 or 8");
       layout_ = layout;
       team_batch_ = team_batch;
    }
@@ -833,10 +889,10 @@ private:
       const IntegrationRule &irf = IntRules.Get(Geometry::TRIANGLE, 2 * order_);
       nqv_ = irv.GetNPoints();
       nqf_ = irf.GetNPoints();
-      MFEM_VERIFY(nqv_ == (order_ == 1 ? 1 : 4) && nqf_ == (order_ == 1 ? 3 : 6),
+      MFEM_VERIFY(nqv_ == sipg_mf::kTetPoints[order_] && nqf_ == sipg_mf::kTriPoints[order_],
                   "NitscheSipgOperator: MFEM's rules have " << nqv_ << " tet and " << nqf_
-                  << " triangle points; the kernels expect " << (order_ == 1 ? 1 : 4) << " and "
-                  << (order_ == 1 ? 3 : 6));
+                  << " triangle points; the kernels expect " << sipg_mf::kTetPoints[order_]
+                  << " and " << sipg_mf::kTriPoints[order_]);
       DenseMatrix dsh(nd, 3);
       Vector sh(nd);
       vw_.SetSize(nqv_);
@@ -953,8 +1009,15 @@ public:
       MFEM_VERIFY(u.Size() == 3 * nsc_ && (!v || v->Size() == 3 * nsc_),
                   "NitscheSipgOperator::Mult: vector size " << u.Size() << " != " << 3 * nsc_);
       y.SetSize(3 * nsc_);
-      if (order_ == 1) { Apply_<1, NM>(u, v, y, pass); }
-      else { Apply_<2, NM>(u, v, y, pass); }
+      switch (order_)
+      {
+         case 1: Apply_<1, NM>(u, v, y, pass); break;
+         case 2: Apply_<2, NM>(u, v, y, pass); break;
+         case 3: Apply_<3, NM>(u, v, y, pass); break;
+         case 4: Apply_<4, NM>(u, v, y, pass); break;
+         case 5: Apply_<5, NM>(u, v, y, pass); break;
+         default: Apply_<6, NM>(u, v, y, pass); break;
+      }
    }
 
    template <int P, int NM>
@@ -975,7 +1038,7 @@ public:
       const int nsc = nsc_;
       const real_t eps = eps_;
       const bool do_vol = (pass & kVolume) != 0, do_faces = (pass & kFaces) != 0;
-      const bool team = (layout_ == kTeam) || (layout_ == kAuto && use_dev && P == 2);
+      const bool team = (layout_ == kTeam) || (layout_ == kAuto && use_dev && P >= 2);
       if (team)
       {
          KernelData kd{du, dv, nullptr, geo, sd, vw, vdphi, fw, fphi, fdphi, si, nullptr,
@@ -1072,23 +1135,38 @@ public:
    void TeamBatch_(bool use_dev, int n, const int *sel, const sipg_mf::KernelData &kd,
                    real_t *dy) const
    {
-      switch (team_batch_)
+      const int bz = TeamBatchInUse(NM == 2);
+      switch (bz)
       {
-         case 2: Team_<P, NM, 2, GHOST>(use_dev, n, sel, kd, dy); break;
-         case 4: Team_<P, NM, 4, GHOST>(use_dev, n, sel, kd, dy); break;
+         case 1: TeamFit_<P, NM, 1, GHOST>(use_dev, n, sel, kd, dy); break;
+         case 2: TeamFit_<P, NM, 2, GHOST>(use_dev, n, sel, kd, dy); break;
+         case 4: TeamFit_<P, NM, 4, GHOST>(use_dev, n, sel, kd, dy); break;
+         case 8: TeamFit_<P, NM, 8, GHOST>(use_dev, n, sel, kd, dy); break;
          default:
-            // not instantiated where the block's arrays do not fit
-            if constexpr (sipg_mf::Team<P>::Fits(NM, 8))
-            {
-               Team_<P, NM, 8, GHOST>(use_dev, n, sel, kd, dy);
-            }
-            else
-            {
-               MFEM_ABORT("NitscheSipgOperator: team batch 8 at p = " << P << (NM == 2 ? " with "
-                          "Kelvin-Voigt" : "") << " needs " << sipg_mf::Team<P>::Bytes(NM, 8)
-                          << " bytes of shared memory per block (48 KB max); use 2 or 4");
-            }
-            break;
+            MFEM_ABORT("NitscheSipgOperator: at p = " << P << (NM == 2 ? " with Kelvin-Voigt" : "")
+                       << " one element of the team layout needs "
+                       << sipg_mf::Team<P>::Bytes(NM, 1) << " bytes of shared memory "
+                       "(48 KB max per block); use the element layout");
+      }
+   }
+
+   /// Team_ with BZ elements per block; not instantiated where the block's
+   /// arrays do not fit (the product stops with the sizes).
+   template <int P, int NM, int BZ, bool GHOST>
+   void TeamFit_(bool use_dev, int n, const int *sel, const sipg_mf::KernelData &kd,
+                 real_t *dy) const
+   {
+      if constexpr (sipg_mf::Team<P>::Fits(NM, BZ))
+      {
+         Team_<P, NM, BZ, GHOST>(use_dev, n, sel, kd, dy);
+      }
+      else
+      {
+         MFEM_ABORT("NitscheSipgOperator: team batch " << BZ << " at p = " << P
+                    << (NM == 2 ? " with Kelvin-Voigt" : "") << " needs "
+                    << sipg_mf::Team<P>::Bytes(NM, BZ) << " bytes of shared memory and "
+                    << sipg_mf::Team<P>::TX * BZ << " threads per block (48 KB and 1024 max); "
+                    "use a smaller batch");
       }
    }
 

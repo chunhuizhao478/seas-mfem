@@ -28,7 +28,8 @@
 // --no-check skips the assembled matrices (timing on large meshes).
 // --layout element|team|both (default both) picks the kernel layouts the
 // checks and the benchmark run (NitscheSipgOperator::SetLayout); --batch
-// 2,4,8 the team layout's elements per thread block (default 4).
+// 1,2,4,8 the team layout's elements per thread block (default 4); a block
+// that does not fit in shared memory at this order is skipped with a line.
 //
 // The rest of the D2 step on the device (with the checks): random r and
 // slip, the device result against the host one at --mtol (default 1e-14,
@@ -49,12 +50,42 @@
 // On the CPU and the debug device [DM] and [DT] repeat the host arithmetic
 // and their errors are 0.
 //
+// General order (wave plan rev7, phase K1; --order 1 to 6):
+//   [Q]    MFEM's rules behind the kernels and the mass matrix (tet of order
+//          2(p-1) and 2p, triangle of order 2p) integrate every monomial up
+//          to their order on the reference element: max error relative to
+//          the exact value a! b! c! / (a + b + c + 3)! (tet),
+//          a! b! / (a + b + 2)! (triangle), at --qtol (default 1e-12)
+//   [A]    (--mfem-ref) the reference of [K] itself: the assembled operator
+//          with penalty factor 0 against MFEM's own ElasticityIntegrator and
+//          DGElasticityIntegrator(lambda, mu, alpha = -1, kappa = 0) in a
+//          ParBilinearForm, and the matrix-free product with penalty factor
+//          0 against the same (--tol).  The penalty term has no MFEM
+//          counterpart with this project's penalty; [K] covers it.
+//   [MR]   NitscheMass with the reference inverse (one Mhat^{-1}, scale
+//          1 / (rho_e |J_e|)) and with the stored per-element inverses, each
+//          against a solve of Mhat in extended precision (long double
+//          elimination): both are inverses computed in double precision, so
+//          each is accurate to about cond(Mhat) eps, and the check is
+//          err <= --rfac cond_2(Mhat) eps (default 10; cond_2 from the
+//          singular values, printed).  Then the two against each other at
+//          twice that bound, and the reference inverse's device kernel
+//          against its host loop (--mtol)
+//   [MRC]  the damped blocks: reference against stored at the same bound
+//          (no extended-precision solve of the 3 nd x 3 nd blocks), device
+//          against host (--mtol)
+// --cart n replaces the mesh file by an n x n x n box of 6 n^3 tets
+// (Mesh::MakeCartesian3D, 3 km cells, inner vertices moved by up to 0.15
+// cell, boundary attributes 1 to 6, no fault): small enough to assemble the
+// reference at p = 5 and 6.
+//
 // Usage (from miniapps/seas):
 //   mpirun -np N ./seas_test_nitsche_sipg_mf --mesh tpv205/mesh/tpv2053d_1000m.msh
-//       --order 1|2 [--device cpu|cuda|debug] [--device-id n] [--eta 0.1]
+//       --order 1..6 [--cart n] [--mfem-ref] [--qtol 1e-12] [--rfac 10]
+//       [--device cpu|cuda|debug] [--device-id n] [--eta 0.1]
 //       [--hetero 0.2] [--dirichlet 105] [--reps 20] [--dense] [--no-check]
 //       [--fault-attr 103] [--natural 101] [--absorbing 105] [--tol 1e-13]
-//       [--layout element|team|both] [--batch 4[,2,8]] [--mtol 1e-14]
+//       [--layout element|team|both] [--batch 4[,1,2,8]] [--mtol 1e-14]
 // Exit status 0 when every check passes.
 
 #include "mfem.hpp"
@@ -70,6 +101,7 @@
 #include <cstdlib>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <memory>
 #include <random>
@@ -127,6 +159,31 @@ real_t RelErr(const Vector &a, const Vector &b)
    }
    MPI_Allreduce(MPI_IN_PLACE, m, 2, MPITypeMap<real_t>::mpi_type, MPI_MAX, MPI_COMM_WORLD);
    return m[1] > 0.0 ? m[0] / m[1] : m[0];
+}
+
+/// Max relative error of rule ir over the monomials of degree <= deg on the
+/// reference simplex of dimension dim (2 or 3): exact values
+/// a! b! (c!) / (a + b (+ c) + dim)!.
+real_t RuleError(const IntegrationRule &ir, int dim, int deg)
+{
+   auto fact = [](int n) { long double f = 1.0L; for (int i = 2; i <= n; i++) { f *= i; } return f; };
+   real_t worst = 0.0;
+   for (int a = 0; a <= deg; a++)
+      for (int b = 0; a + b <= deg; b++)
+         for (int c = 0; a + b + c <= (dim == 3 ? deg : a + b); c++)
+         {
+            long double sum = 0.0L;
+            for (int q = 0; q < ir.GetNPoints(); q++)
+            {
+               const IntegrationPoint &ip = ir.IntPoint(q);
+               sum += static_cast<long double>(ip.weight) * std::pow(static_cast<long double>(ip.x), a)
+                      * std::pow(static_cast<long double>(ip.y), b)
+                      * (dim == 3 ? std::pow(static_cast<long double>(ip.z), c) : 1.0L);
+            }
+            const long double exact = fact(a) * fact(b) * fact(c) / fact(a + b + c + dim);
+            worst = std::max(worst, static_cast<real_t>(std::abs(sum - exact) / exact));
+         }
+   return worst;
 }
 
 /// Inscribed length 6 V / A of element e (SetKelvinVoigt, KVLength::Inscribed).
@@ -206,6 +263,10 @@ int main(int argc, char *argv[])
    const real_t hetero = std::atof(ArgStr(argc, argv, "--hetero", "0").c_str());
    const real_t tol = std::atof(ArgStr(argc, argv, "--tol", "1e-13").c_str());
    const real_t mtol = std::atof(ArgStr(argc, argv, "--mtol", "1e-14").c_str());
+   const real_t qtol = std::atof(ArgStr(argc, argv, "--qtol", "1e-12").c_str());
+   const real_t rfac = std::atof(ArgStr(argc, argv, "--rfac", "10").c_str());
+   const int cart = std::atoi(ArgStr(argc, argv, "--cart", "0").c_str());
+   const bool mfem_ref = ArgFlag(argc, argv, "--mfem-ref");
    const int reps = std::atoi(ArgStr(argc, argv, "--reps", "0").c_str());
    const bool check = !ArgFlag(argc, argv, "--no-check");
    const bool dense = ArgFlag(argc, argv, "--dense");
@@ -228,6 +289,25 @@ int main(int argc, char *argv[])
    }
 
    std::unique_ptr<ParMesh> pmp;
+   if (cart > 0)
+   {
+      const real_t h = 3000.0, L = cart * h;
+      Mesh smesh = Mesh::MakeCartesian3D(cart, cart, cart, Element::TETRAHEDRON, L, L, L);
+      // move the inner vertices (the same on any partition), so the tets differ
+      for (int i = 0; i < smesh.GetNV(); i++)
+      {
+         real_t *x = smesh.GetVertex(i);
+         bool inner = true;
+         for (int d = 0; d < 3; d++) { inner = inner && x[d] > 0.25 * h && x[d] < L - 0.25 * h; }
+         if (!inner) { continue; }
+         const real_t x0 = x[0], x1 = x[1], x2 = x[2];
+         x[0] += 0.15 * h * std::sin(1.3e-3 * x0 + 2.1e-3 * x1 + 0.7e-3 * x2);
+         x[1] += 0.15 * h * std::sin(1.9e-3 * x0 - 0.8e-3 * x1 + 1.7e-3 * x2 + 1.0);
+         x[2] += 0.15 * h * std::sin(0.6e-3 * x0 + 1.4e-3 * x1 - 2.3e-3 * x2 + 2.0);
+      }
+      pmp = std::make_unique<ParMesh>(MPI_COMM_WORLD, smesh);
+   }
+   else
    {
       Mesh smesh(mesh_path.c_str(), 1, 1);
       pmp = std::make_unique<ParMesh>(MPI_COMM_WORLD, smesh);
@@ -237,7 +317,8 @@ int main(int argc, char *argv[])
    MPI_Allreduce(MPI_IN_PLACE, &ne_glob, 1, MPI_LONG_LONG, MPI_SUM, MPI_COMM_WORLD);
    if (g_rank == 0)
    {
-      std::cout << "=== test_nitsche_sipg_mf: " << mesh_path << ", " << ne_glob << " tets, p = " << p
+      std::cout << "=== test_nitsche_sipg_mf: "
+                << (cart > 0 ? "box " + std::to_string(cart) + "^3 cells" : mesh_path) << ", " << ne_glob << " tets, p = " << p
                 << ", " << g_size << " rank(s), device " << device_str << ", eta " << eta
                 << ", hetero " << hetero << ", Dirichlet attr " << dirichlet_attr << " ===" << std::endl;
       device.Print();
@@ -322,6 +403,62 @@ int main(int argc, char *argv[])
    vd = vh;
    zd = 0.0;
 
+   // ------------------------------------------------------------------ rules
+   if (check)
+   {
+      if (g_rank == 0) { std::cout << "\nquadrature rules on the reference element (tol " << Sci(qtol) << ")" << std::endl; }
+      struct R { Geometry::Type g; int dim, deg; const char *what; };
+      for (const R &r : {R{Geometry::TETRAHEDRON, 3, 2 * (p - 1), "tet, stiffness"},
+                         R{Geometry::TETRAHEDRON, 3, 2 * p, "tet, mass"},
+                         R{Geometry::TRIANGLE, 2, 2 * p, "triangle, faces"}})
+      {
+         const IntegrationRule &ir = IntRules.Get(r.g, r.deg);
+         real_t wmin = ir.IntPoint(0).weight;
+         for (int q = 1; q < ir.GetNPoints(); q++) { wmin = std::min(wmin, ir.IntPoint(q).weight); }
+         const real_t err = RuleError(ir, r.dim, r.deg);
+         Check(err <= qtol, std::string("[Q]  ") + r.what + ": order " + std::to_string(r.deg) + ", "
+               + std::to_string(ir.GetNPoints()) + " points, smallest weight " + Sci(wmin)
+               + ": max rel err " + Sci(err));
+      }
+   }
+
+   // ------------------------------------------------- the reference of [K]
+   if (check && mfem_ref)
+   {
+      if (g_rank == 0)
+      {
+         std::cout << "\nassembled and matrix-free operators with penalty factor 0 against MFEM's "
+                      "own integrators (tol " << Sci(tol) << ")" << std::endl;
+      }
+      ParBilinearForm a(pfes);
+      a.AddDomainIntegrator(new ElasticityIntegrator(lam_c, mu_c));
+      a.AddInteriorFaceIntegrator(new DGElasticityIntegrator(lam_c, mu_c, -1.0, 0.0));
+      Array<int> dm(dmark);
+      if (dirichlet_attr > 0)
+      {
+         a.AddBdrFaceIntegrator(new DGElasticityIntegrator(lam_c, mu_c, -1.0, 0.0), dm);
+      }
+      a.Assemble();
+      a.Finalize();
+      std::unique_ptr<HypreParMatrix> A(a.ParallelAssemble());
+      Vector y0(n), y1(n);
+      A->Mult(uh, y0);
+      DomainConfig cfg0 = cfg;
+      cfg0.penalty_factor = 0.0;
+      ElasticityDomainOperator<ParMesh> e0(pm, p, lam_c, mu_c, kLam, kMu, 0.0, 0.0, 0.0, bc,
+                                           DGMethod::IP, SolverType::OperatorOnly, cfg0);
+      e0.ApplyStiffness(uh, y1);
+      real_t err = RelErr(y1, y0);
+      Check(err <= tol, "[A]  assembled K u, penalty factor 0, against MFEM's form: rel err " + Sci(err));
+      auto *pf0 = dynamic_cast<ParFiniteElementSpace *>(&e0.GetFESpace());
+      MFEM_VERIFY(pf0, "no ParFiniteElementSpace");
+      NitscheSipgOperator mf0(*pf0, lam, mu, nullptr, nullptr, dmark, 0.0);
+      mf0.SetLayout(NitscheSipgOperator::kElement);
+      mf0.Mult(ud, y);
+      err = RelErr(y, y0);
+      Check(err <= tol, "[A]  matrix-free K u, penalty factor 0, against MFEM's form: rel err " + Sci(err));
+   }
+
    // ------------------------------------------------------------------ checks
    if (check)
    {
@@ -336,6 +473,15 @@ int main(int argc, char *argv[])
       {
          mf.SetLayout(L.layout, L.batch);
          const std::string lab = " (" + L.label + ")";
+         if (L.layout == NitscheSipgOperator::kTeam && !mf.TeamBatchFits(L.batch, false))
+         {
+            if (g_rank == 0)
+            {
+               std::cout << "  (skipped" << lab << ": the block needs " << mf.TeamBatchBytes(L.batch, false)
+                         << " bytes of shared memory, or more than 1024 threads)" << std::endl;
+            }
+            continue;
+         }
          mf.Mult(ud, y);
          real_t err = RelErr(y, Ku);
          Check(err <= tol, "[K]  K u" + lab + ": rel err " + Sci(err));
@@ -344,7 +490,8 @@ int main(int argc, char *argv[])
             if (g_rank == 0)
             {
                std::cout << "  (skipped [E], [KE]" << lab << ": the block does not fit in shared "
-                            "memory with Kelvin-Voigt)" << std::endl;
+                            "memory with Kelvin-Voigt, " << mf.TeamBatchBytes(L.batch, true)
+                         << " bytes)" << std::endl;
             }
             continue;
          }
@@ -407,6 +554,99 @@ int main(int argc, char *argv[])
          Check(err <= mtol, std::string(k ? "[MC] damped M^-1 r, " + std::to_string(m1.NumDampedElements())
                                         + " damped elements on rank 0"
                                         : "[M]  M^-1 r") + ": rel err " + Sci(err));
+      }
+
+      // wave plan rev7, K1: the reference inverse (header [MR], [MRC])
+      NitscheMass r0(pm, p, rho, nullptr, 0.0, nullptr, true),
+                  r1(pm, p, rho, &blocks, half_dt, nullptr, true);
+      Vector arh(n), ard(n), axh(n);
+      ard.UseDevice(true);
+      // Mhat on the reference tet (the rule of NitscheMass), its condition
+      // number, and a_x = (1 / (rho_e |J_e|)) Mhat^{-1} r in long double
+      real_t cond = 1.0;
+      {
+         const FiniteElement &fe = *pfes->FEColl()->FiniteElementForGeometry(Geometry::TETRAHEDRON);
+         const int m = fe.GetDof();
+         const IntegrationRule &ir = IntRules.Get(Geometry::TETRAHEDRON, 2 * p);
+         std::vector<long double> Mh(m * m, 0.0L);
+         Vector sh(m);
+         for (int q = 0; q < ir.GetNPoints(); q++)
+         {
+            fe.CalcShape(ir.IntPoint(q), sh);
+            for (int k = 0; k < m; k++)
+               for (int l = 0; l < m; l++)
+               {
+                  Mh[k * m + l] += static_cast<long double>(ir.IntPoint(q).weight) * sh(k) * sh(l);
+               }
+         }
+         DenseMatrix Md(m);
+         for (int k = 0; k < m; k++)
+            for (int l = 0; l < m; l++) { Md(k, l) = static_cast<real_t>(Mh[k * m + l]); }
+         Vector sv;
+         Md.SingularValues(sv);
+         cond = sv.Max() / sv.Min();
+         // inverse by Gauss-Jordan elimination with partial pivoting
+         std::vector<long double> Mi(m * m, 0.0L);
+         for (int k = 0; k < m; k++) { Mi[k * m + k] = 1.0L; }
+         for (int c = 0; c < m; c++)
+         {
+            int piv = c;
+            for (int r = c + 1; r < m; r++) { if (std::abs(Mh[r * m + c]) > std::abs(Mh[piv * m + c])) { piv = r; } }
+            for (int j = 0; j < m; j++)
+            {
+               std::swap(Mh[c * m + j], Mh[piv * m + j]);
+               std::swap(Mi[c * m + j], Mi[piv * m + j]);
+            }
+            const long double d = Mh[c * m + c];
+            for (int j = 0; j < m; j++) { Mh[c * m + j] /= d; Mi[c * m + j] /= d; }
+            for (int r = 0; r < m; r++)
+            {
+               if (r == c) { continue; }
+               const long double f = Mh[r * m + c];
+               for (int j = 0; j < m; j++) { Mh[r * m + j] -= f * Mh[c * m + j]; Mi[r * m + j] -= f * Mi[c * m + j]; }
+            }
+         }
+         const int ns = m0.NumScalarDofs();
+         for (int e = 0; e < ne; e++)
+         {
+            ElementTransformation *T = pm.GetElementTransformation(e);
+            T->SetIntPoint(&Geometries.GetCenter(Geometry::TETRAHEDRON));
+            const long double sc = 1.0L / (static_cast<long double>(rho(e)) * T->Weight());
+            const Array<int> &dofs = m0.ElementScalarDofs(e);
+            for (int c = 0; c < 3; c++)
+               for (int k = 0; k < m; k++)
+               {
+                  long double acc = 0.0L;
+                  for (int l = 0; l < m; l++) { acc += Mi[k * m + l] * rh(c * ns + dofs[l]); }
+                  axh(c * ns + dofs[k]) = static_cast<real_t>(acc * sc);
+               }
+         }
+      }
+      const real_t rbound = rfac * cond * std::numeric_limits<real_t>::epsilon();
+      if (g_rank == 0)
+      {
+         std::cout << "  reference tet mass matrix at p = " << p << ": cond_2 = " << Sci(cond)
+                   << ", bound " << rfac << " cond eps = " << Sci(rbound) << std::endl;
+      }
+      m0.Apply(rh, ah);
+      r0.Apply(rh, arh);
+      real_t err = RelErr(arh, axh);
+      Check(err <= rbound, "[MR]  M^-1 r, reference inverse against the extended-precision solve: "
+            "rel err " + Sci(err));
+      err = RelErr(ah, axh);
+      Check(err <= rbound, "[MR]  M^-1 r, stored inverses against the extended-precision solve: "
+            "rel err " + Sci(err));
+      for (int k = 0; k < 2; k++)
+      {
+         const NitscheMass &m = k ? m1 : m0, &r = k ? r1 : r0;
+         const std::string lab = k ? "[MRC] damped M^-1 r" : "[MR]  M^-1 r";
+         m.Apply(rh, ah);
+         r.Apply(rh, arh);
+         err = RelErr(arh, ah);
+         Check(err <= 2.0 * rbound, lab + ", reference inverse against stored (host): rel err " + Sci(err));
+         r.Apply(rd, ard);
+         err = RelErr(ard, arh);
+         Check(err <= mtol, lab + ", reference inverse, device against host: rel err " + Sci(err));
       }
 
       int nfd = elast->GetNumFaultDOFs();

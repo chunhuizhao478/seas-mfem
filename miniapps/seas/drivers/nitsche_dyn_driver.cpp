@@ -63,12 +63,16 @@
 //                      fused sweep or the CSR products (default 0).  With 1
 //                      K and K_eta are never assembled, and the energy
 //                      monitor uses the same product.  Tetrahedra of order 1
-//                      or 2 only; the operator refuses anything else.
+//                      to 6 in the operator (this driver's step table stops
+//                      at p = 4); the operator refuses anything else.  At
+//                      p >= 3 the mass inverse is then the reference one
+//                      (NitscheMass header).
 //   --mf-layout L      its kernel layout: auto (default: on a device the
-//                      element layout at p = 1 and team2 at p = 2, the
-//                      faster ones of the D2 bench; on the host the element
-//                      layout), element, team2, team4 or team8 (a team of
-//                      threads per element, 2, 4 or 8 elements per block).
+//                      element layout at p = 1 and the team at p >= 2, with
+//                      2 elements per block where they fit, else 1; on the
+//                      host the element layout), element, team1, team2,
+//                      team4 or team8 (a team of threads per element, 1, 2,
+//                      4 or 8 elements per block).
 //   With a device (cuda, or debug to check it on the CPU), --matrix-free 1
 //   also runs the rest of the step there: the slip loads, the dashpot and the
 //   mass inverse (the device step, NitscheWaveOperator).  The fault stays on
@@ -1000,7 +1004,7 @@ int main(int argc, char *argv[])
                       " [--stage-timers n] [--max-steps n]"
                       " [--perturb-initial-state seed] [--device cpu|cuda|debug]"
                       " [--device-id n] [--matrix-free 0|1] [--device-fault 0|1]"
-                      " [--mf-layout auto|element|team2|team4|team8]"
+                      " [--mf-layout auto|element|team1|team2|team4|team8]"
                       " [--lts-report 0|1]"
                       " [--lts-report-cap n] [--lts-report-ranks a,b,...]"
                       " [--lts off|rate2] [--lts-cap n] [--lts-fault-buffer n]"
@@ -1075,7 +1079,8 @@ int main(int argc, char *argv[])
    NitscheSipgOperator::Layout mf_layout = NitscheSipgOperator::kAuto;
    int mf_batch = 2;
    if (mf_layout_s == "element") { mf_layout = NitscheSipgOperator::kElement; }
-   else if (mf_layout_s == "team2" || mf_layout_s == "team4" || mf_layout_s == "team8")
+   else if (mf_layout_s == "team1" || mf_layout_s == "team2" || mf_layout_s == "team4"
+            || mf_layout_s == "team8")
    {
       mf_layout = NitscheSipgOperator::kTeam;
       mf_batch = mf_layout_s[4] - '0';
@@ -1083,7 +1088,7 @@ int main(int argc, char *argv[])
    else
    {
       MFEM_VERIFY(mf_layout_s == "auto", "--mf-layout " << mf_layout_s
-                  << ": expected auto, element, team2, team4 or team8");
+                  << ": expected auto, element, team1, team2, team4 or team8");
    }
    // GPU dynamic-rupture plan D0 (header): step-part timers, a step limit,
    // and the test-only round-off perturbation of the prestress

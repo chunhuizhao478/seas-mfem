@@ -370,7 +370,8 @@ public:
       if (has_damping_global_)
       {
          mass_damped_ = std::make_unique<NitscheMass>(
-            mesh_, order_, rho_e_, &damping_blocks_, 0.5 * dt);
+            mesh_, order_, rho_e_, &damping_blocks_, 0.5 * dt, nullptr,
+            mass_->ReferenceInverse());
       }
    }
    real_t GetTimeStep() const { return dt_; }
@@ -1021,7 +1022,30 @@ public:
       mf_layout_ = layout;
       mf_batch_ = team_batch;
       mf_.reset();
+      // Wave plan rev7, phase K1: with the matrix-free product at p >= 3 the
+      // mass inverse is the reference one (NitscheMass header: one nd x nd
+      // matrix instead of one per element).  p = 1 and 2 and the assembled
+      // path keep the stored inverses, bit for bit.  Collective (the
+      // NitscheMass constructor).
+      // The replacement below invalidates references taken from Mass() and
+      // DampedMass() before this call.  Today only the LTS run holds one
+      // (solver/nitsche_lts_run.hpp), and the driver refuses LTS with the
+      // matrix-free product; a caller that keeps such a reference must take
+      // it after SetMatrixFree.
+      const bool ref = on && order_ >= 3;
+      if (ref != mass_->ReferenceInverse())
+      {
+         mass_ = std::make_unique<NitscheMass>(mesh_, order_, rho_e_, nullptr, 0.0, nullptr, ref);
+         if (mass_damped_)
+         {
+            const real_t half_dt = mass_damped_->HalfDt();
+            mass_damped_ = std::make_unique<NitscheMass>(
+               mesh_, order_, rho_e_, &damping_blocks_, half_dt, nullptr, ref);
+         }
+      }
    }
+   /// The mass inverse is the reference one (SetMatrixFree at p >= 3).
+   bool ReferenceMassInverse() const { return mass_->ReferenceInverse(); }
    /// True once the matrix-free product is in use (after the first product).
    bool MatrixFreeActive() const { return static_cast<bool>(mf_); }
    /// The device step (plan D2; header) ran; with a fault, the values it
@@ -1623,6 +1647,9 @@ private:
          case 4: DampingDevice_<4>(v, Cv); break;
          case 10: DampingDevice_<10>(v, Cv); break;
          case 20: DampingDevice_<20>(v, Cv); break;
+         case 35: DampingDevice_<35>(v, Cv); break;
+         case 56: DampingDevice_<56>(v, Cv); break;
+         case 84: DampingDevice_<84>(v, Cv); break;
          default: MFEM_ABORT("NitscheWaveOperator: no device dashpot kernel for "
                                 << mass_->ElementDofs() << " DOFs per element");
       }
@@ -1692,7 +1719,9 @@ private:
                      || mf_->TeamBatchFits(mf_batch_, static_cast<bool>(kv_)),
                      "NitscheWaveOperator: the matrix-free team layout with " << mf_batch_
                      << " elements per block does not fit in a block's shared memory at p = "
-                     << order_ << (kv_ ? " with Kelvin-Voigt" : "") << "; use 2 or 4");
+                     << order_ << (kv_ ? " with Kelvin-Voigt" : "") << " ("
+                     << mf_->TeamBatchBytes(mf_batch_, static_cast<bool>(kv_))
+                     << " bytes, 48 KB max); use a smaller batch");
          mf_->SetLayout(mf_layout_, mf_batch_);
          mf_->SetStageTimers(timers_);
          long long b = mf_->Bytes();
