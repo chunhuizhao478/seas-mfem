@@ -1,9 +1,10 @@
 """Plan C1 gates on real input files (run on the Mac; the cloud proxy blocks
 the data hosts). Reads, never writes outside --out.
 
+  python -m coulomb.c1_check --event ci41581136 --mechanisms --out runs/c1mb ...   (no FFM)
   python -m coulomb.c1_check --event ci38457511 --out runs/c1 \
       [--param basic_inversion.param] [--fsp a.fsp b.fsp] \
-      [--cfm cfm_dir_or_file.ts ...] [--sections fault_sections.geojson]
+      [--cfm cfm_dir_or_file.ts ...] [--sections fault_sections.xml|.geojson] [--cfm-crs EPSG:26711]
 
 --event downloads the ComCat detail GeoJSON (and the FFM .param if listed)
 into --out unless --event-file is given. Prints one table; exits 1 if a gate fails.
@@ -38,10 +39,16 @@ def main(argv=None):
     ap = argparse.ArgumentParser()
     ap.add_argument("--event"); ap.add_argument("--event-file")
     ap.add_argument("--param"); ap.add_argument("--fsp", nargs="*", default=[])
-    ap.add_argument("--cfm", nargs="*", default=[]); ap.add_argument("--sections")
+    ap.add_argument("--cfm", nargs="*", default=[]); ap.add_argument("--sections", help=".xml (UCERF3) or .geojson")
+    ap.add_argument("--cfm-crs", default="EPSG:26711", help="CFM horizontal CRS (CFM 7.0: UTM 11N NAD27); 'none' if already WGS84 UTM 11N")
     ap.add_argument("--tol-km", type=float, default=5.0)
     ap.add_argument("--radius-km", type=float, default=100.0)
     ap.add_argument("--rate-min", type=float, default=1.0)
+    ap.add_argument("--mechanisms", action="store_true",
+                    help="no finite-fault model: one uniform rectangle per nodal plane of every mechanism product")
+    ap.add_argument("--plane", nargs="*", default=[], metavar="STRIKE/DIP/RAKE",
+                    help="extra nodal planes for --mechanisms (e.g. a tensor whose planes ComCat does not list), "
+                         "sized from the preferred tensor's moment")
     ap.add_argument("--cutde-sign", type=int, default=-1, help="measured by tests/test_source.py")
     ap.add_argument("--out", required=True)
     a = ap.parse_args(argv)
@@ -56,7 +63,11 @@ def main(argv=None):
         rows.append(("event", f"{ev.event_id} M{ev.mag} ({ev.lon:.4f}, {ev.lat:.4f}, {ev.depth_km} km)"))
         rows.append(("moment tensor M0 (N m)", f"{ev.m0_nm}"))
         rows.append(("finite-fault product M0 (N m)", f"{ev.ffm_m0_nm}"))
-        if not a.param and "basic_inversion.param" in ev.ffm_files:
+        for m in ev.mechanisms:
+            pl = "; ".join(f"{s:.0f}/{d:.0f}/{r:.0f}" for s, d, r in m["planes"]) or "no planes listed"
+            rows.append((f"mechanism {m['source']} {m['product']} {m['type']}",
+                         f"M0 {m['m0_nm']} depth {m['depth_km']} km; planes {pl}"))
+        if not a.param and not a.mechanisms and "basic_inversion.param" in ev.ffm_files:
             a.param = _fetch(ev.ffm_files["basic_inversion.param"], os.path.join(a.out, "basic_inversion.param"))
 
     sources = []
@@ -77,6 +88,21 @@ def main(argv=None):
             rows.append(("GATE param sum mo / FFM product M0", f"{r:.4f}"))
             if abs(r - 1) > 0.05:
                 fails.append("param moment")
+    if a.mechanisms:
+        if ev is None:
+            raise SystemExit("--mechanisms needs --event or --event-file")
+        if a.plane:
+            ev.mechanisms.append({"product": "user plane", "source": "cli", "type": "", "mw": None,
+                                  "m0_nm": ev.m0_nm, "depth_km": None,
+                                  "planes": [tuple(float(v) for v in p.split("/")) for p in a.plane]})
+        ms = source.mechanism_sources(ev)
+        if not ms:
+            rows.append(("GATE mechanism sources", "FAIL: no nodal planes in any mechanism product"))
+            fails.append("no mechanism planes")
+        for label, m in ms:
+            sources.append((label, m))
+            rows.append((f"source {label}", f"L {m.meta['length_km']:.2f} km W {m.meta['width_km']:.2f} km "
+                         f"slip {m.slip[0]:.3f} m top {-m.corners[0, :, 2].max() / 1e3:.2f} km"))
     for f in a.fsp:
         m = source.read_fsp(f)
         sources.append((os.path.basename(f), m))
@@ -108,14 +134,20 @@ def main(argv=None):
         files = []
         for c in a.cfm:
             files += sorted(glob.glob(os.path.join(c, "**", "*.ts"), recursive=True)) if os.path.isdir(c) else [c]
-        objs = [o for f in files for o in receivers.read_tsurf(f)]
-        secs = receivers.read_fault_geojson(a.sections)
+        crs = None if a.cfm_crs.lower() == "none" else a.cfm_crs
+        objs = [o for f in files for o in receivers.read_tsurf(f, src_crs=crs)]
+        secs = receivers.read_sections(a.sections)
+        if crs is not None and objs:
+            info = objs[0].header.get("_datum_transform", {})
+            rows.append(("CFM datum transform", f"{info.get('src')} -> {info.get('dst')}: {info.get('description')} "
+                         f"(stated accuracy {info.get('accuracy_m')} m; best available: {info.get('best_available')})"))
         rows.append(("CFM files / objects / triangles", f"{len(files)} / {len(objs)} / {sum(len(o.tris) for o in objs)}"))
         rows.append(("sections", f"{len(secs)}"))
         r = receivers.tsurf_patches(objs, secs, tol_km=a.tol_km)
         rows.append(("receiver patches / matched to a section", f"{r.n_patches} / {int((r.section >= 0).sum())}"))
         if sources:
-            kept, _ = receivers.select(r, sources[0][1], a.radius_km, a.rate_min)
+            union = source.concat([m for _, m in sources])
+            kept, _ = receivers.select(r, union, a.radius_km, a.rate_min)
             rows.append((f"selected (<= {a.radius_km} km, >= {a.rate_min} mm/yr)", f"{kept.n_patches} patches, "
                          f"{len(set(kept.fault))} objects"))
         # dip per object vs matched section (report, not a pass/fail: CFM and UCERF3 dips can differ)

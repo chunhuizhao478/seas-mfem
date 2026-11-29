@@ -139,3 +139,45 @@ def write_sections(path, sections):
                       "geometry": {"type": "LineString", "coordinates": [list(p) for p in s["lonlat"]]}})
     with open(path, "w") as f:
         json.dump({"type": "FeatureCollection", "features": feats}, f)
+
+
+def write_sections_xml(path, sections):
+    """UCERF3-style fault_sections.xml (layout of the FM3.1 file): same dicts as write_sections."""
+    out = ['<?xml version="1.0" encoding="UTF-8"?>', "", "<OpenSHA>", "  <FaultSectionPrefDataList>"]
+    for k, s in enumerate(sections):
+        out.append(f'    <i{k} sectionId="{s["id"]}" sectionName="{s["name"]}, Subsection 0" '
+                   f'aveLongTermSlipRate="{s["rate"]}" slipRateStdDev="0.0" aveDip="{s["dip"]}" aveRake="{s["rake"]}" '
+                   f'aveUpperDepth="{s["up"]}" aveLowerDepth="{s["low"]}" aseismicSlipFactor="0.0" couplingCoeff="1.0" '
+                   f'dipDirection="{s["dipdir"]}" parentSectionName="{s["name"]}" parentSectionId="1" connector="false">')
+        out += ['      <ZonePolygon name="Unnamed Region">', "        <LocationList>",
+                '          <Location Latitude="0.0" Longitude="0.0" Depth="0.0"/>', "        </LocationList>",
+                "      </ZonePolygon>", f'      <FaultTrace name="{s["name"]} 1">']
+        for lon, lat in s["lonlat"]:
+            out.append(f'        <Location Latitude="{float(lat)!r}" Longitude="{float(lon)!r}" Depth="0.0"/>')
+        out += ["      </FaultTrace>", f"    </i{k}>"]
+    out += ["  </FaultSectionPrefDataList>", "</OpenSHA>"]
+    with open(path, "w") as f:
+        f.write("\n".join(out) + "\n")
+
+
+def write_comcat_no_ffm(path):
+    """Manhattan-Beach-like event (values from ComCat ci41581136, 29 Nov 2026): preferred CI tensor
+    without nodal planes, two USGS tensors, a CI first-motion mechanism, no finite-fault product."""
+    def mt(src, typ, m0, dep, planes):
+        p = {"derived-magnitude-type": typ, "scalar-moment": str(m0), "derived-depth": str(dep)}
+        for k, (s, d, r) in enumerate(planes, start=1):
+            p.update({f"nodal-plane-{k}-strike": str(s), f"nodal-plane-{k}-dip": str(d), f"nodal-plane-{k}-rake": str(r)})
+        return {"source": src, "properties": p}
+    fm = {"source": "ci", "properties": {"nodal-plane-1-strike": "328", "nodal-plane-1-dip": "70",
+                                         "nodal-plane-1-rake": "151", "nodal-plane-2-strike": "69",
+                                         "nodal-plane-2-dip": "63", "nodal-plane-2-rake": "23"}}
+    d = {"type": "Feature", "id": "ci41581136",
+         "properties": {"products": {
+             "origin": [{"properties": {"latitude": "33.85717", "longitude": "-118.45983",
+                                        "depth": "12.82", "magnitude": "5.01"}}],
+             "moment-tensor": [mt("ci", "Mw", 3.724e16, 8, []),
+                               mt("us", "Mww", 5.49e16, 17.5, [(106.2, 48.07, 78.4), (303.29, 43.21, 102.62)]),
+                               mt("us", "Mwr", 2.95e16, 8, [(101.25, 45.89, 71.95), (306.34, 46.95, 107.73)])],
+             "focal-mechanism": [fm]}}}
+    with open(path, "w") as f:
+        json.dump(d, f)

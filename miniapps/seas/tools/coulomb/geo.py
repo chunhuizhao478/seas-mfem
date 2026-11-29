@@ -99,3 +99,31 @@ def azimuth_vector(az_deg):
     """Horizontal unit vector at azimuth az (clockwise from north)."""
     t = np.radians(np.asarray(az_deg, float))
     return np.stack([np.sin(t), np.cos(t), np.zeros_like(t)], -1)
+
+
+def datum_to_wgs84_utm(x, y, src_crs, zone=11):
+    """Projected coordinates in another CRS (e.g. CFM 7.0: 'EPSG:26711',
+    UTM 11N on NAD27) -> WGS84 UTM `zone` metres, with pyproj/PROJ choosing the
+    best transformation available on this machine. Returns (x, y, info) where
+    info names the transformation used, its stated accuracy (m, -1 if unknown)
+    and whether a better one exists but lacks its grid (best_available False),
+    so every output can record it. Needs pyproj."""
+    import pyproj
+    from pyproj.aoi import AreaOfInterest
+    from pyproj.transformer import TransformerGroup
+    x = np.asarray(x, float); y = np.asarray(y, float)
+    dst = f"EPSG:{32600 + zone}"
+    # area of interest = the data's lon/lat box, so PROJ ranks the operations
+    # valid there first (without it the first entry can be another region's)
+    src = pyproj.CRS(src_crs)
+    lon, lat = pyproj.Transformer.from_crs(src, src.geodetic_crs, always_xy=True).transform(x, y)
+    aoi = AreaOfInterest(float(np.min(lon)), float(np.min(lat)), float(np.max(lon)), float(np.max(lat)))
+    tg = TransformerGroup(src, dst, always_xy=True, area_of_interest=aoi)
+    if not tg.transformers:
+        raise RuntimeError(f"no usable transformation {src_crs} -> {dst} on this machine")
+    t = tg.transformers[0]
+    xo, yo = t.transform(x, y)
+    info = {"src": src_crs, "dst": dst, "description": t.description, "accuracy_m": t.accuracy,
+            "best_available": bool(tg.best_available), "area_of_interest": [aoi.west_lon_degree,
+            aoi.south_lat_degree, aoi.east_lon_degree, aoi.north_lat_degree]}
+    return np.asarray(xo), np.asarray(yo), info

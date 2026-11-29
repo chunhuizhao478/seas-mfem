@@ -39,6 +39,7 @@ class Event:
     m0_nm: float = None                           # moment-tensor scalar moment
     ffm_m0_nm: float = None                       # finite-fault product moment
     ffm_files: dict = field(default_factory=dict)  # name -> url
+    mechanisms: list = field(default_factory=list)  # every moment-tensor / focal-mechanism product, see read_comcat_event
 
 
 def _num(props, key):
@@ -58,13 +59,27 @@ def read_comcat_event(path_or_dict):
     ev = Event(event_id=d.get("id", ""), lon=float(o["longitude"]),
                lat=float(o["latitude"]), depth_km=float(o["depth"]),
                mag=float(o["magnitude"]))
-    for mt in prods.get("moment-tensor", [])[:1]:
-        p = mt["properties"]
-        for k in (1, 2):
-            s, di, r = (_num(p, f"nodal-plane-{k}-{q}") for q in ("strike", "dip", "rake"))
-            if None not in (s, di, r):
-                ev.planes.append((s, di, r))
-        ev.m0_nm = _num(p, "scalar-moment")
+    # every moment-tensor and focal-mechanism product (solutions can disagree;
+    # the preferred one may have no nodal planes filled in)
+    for ptype in ("moment-tensor", "focal-mechanism"):
+        for prod in prods.get(ptype, []):
+            p = prod["properties"]
+            planes = []
+            for k in (1, 2):
+                st, di, ra = (_num(p, f"nodal-plane-{k}-{q}") for q in ("strike", "dip", "rake"))
+                if None not in (st, di, ra):
+                    planes.append((st, di, ra))
+            ev.mechanisms.append({
+                "product": ptype, "source": prod.get("source", p.get("eventsource", "")),
+                "type": p.get("derived-magnitude-type", p.get("beachball-type", "")),
+                "mw": _num(p, "derived-magnitude"), "m0_nm": _num(p, "scalar-moment"),
+                "depth_km": _num(p, "derived-depth"), "planes": planes})
+    for m in ev.mechanisms:          # backward compatible: first product with planes
+        if m["product"] == "moment-tensor" and m["planes"] and not ev.planes:
+            ev.planes = list(m["planes"])
+    mts = prods.get("moment-tensor", [])
+    if mts:
+        ev.m0_nm = _num(mts[0]["properties"], "scalar-moment")
     for ff in prods.get("finite-fault", [])[:1]:
         ev.ffm_m0_nm = _num(ff["properties"], "scalar-moment")
         ev.ffm_files = {k: v.get("url") for k, v in ff.get("contents", {}).items()}
@@ -148,6 +163,37 @@ def detect_ref_point(depths_km, top_km, dz_km, dip_deg, tol=0.25):
     raise ValueError(
         f"cannot tell the subfault reference point: shallowest listed depth {zmin:.3f} km, "
         f"segment top {top_km:.3f} km, half patch height {0.5 * sd:.3f} km; pass ref_point explicitly")
+
+
+def wells_coppersmith_size(mw):
+    """Rupture length and width (km) from Wells & Coppersmith (1994), all slip
+    types: log10 RA = -3.49 + 0.91 M (km^2), log10 RW = -1.01 + 0.32 M (km);
+    L = RA / RW. M 5.0 -> RA 11.5 km^2, W 3.9 km, L 3.0 km."""
+    area = 10.0 ** (-3.49 + 0.91 * mw)
+    width = 10.0 ** (-1.01 + 0.32 * mw)
+    return area / width, width
+
+
+def mechanism_sources(ev, mu=30e9, zone=11):
+    """No finite-fault model: one uniform rectangle per nodal plane of every
+    mechanism product, centred on the hypocentre, sized by Wells & Coppersmith
+    (1994) from the product's own Mw (from its scalar moment if given, else
+    the event magnitude). Returns [(label, SourceModel)], an ensemble: both
+    planes of each solution, since the fault plane is not known."""
+    out = []
+    for m in ev.mechanisms:
+        if m["m0_nm"]:
+            mw = (np.log10(m["m0_nm"]) - 9.1) / 1.5
+        elif m["mw"]:
+            mw = m["mw"]
+        else:
+            mw = ev.mag
+        L, W = wells_coppersmith_size(mw)
+        for k, (st, di, ra) in enumerate(m["planes"], start=1):
+            src = uniform_rectangle(ev.lon, ev.lat, ev.depth_km, st, di, ra, L, W, mw, mu=mu, zone=zone)
+            src.meta.update({"mechanism": m, "plane": k, "length_km": L, "width_km": W})
+            out.append((f"{m['source']} {m['product']} {m['type']} plane {k} ({st:.0f}/{di:.0f}/{ra:.0f}) Mw {mw:.2f}", src))
+    return out
 
 
 def uniform_rectangle(lon, lat, depth_km, strike, dip, rake, length_km, width_km,

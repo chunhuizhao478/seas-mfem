@@ -112,3 +112,44 @@ def test_cfm_deeper_than_section_still_matches(tmp_path):
                                 rake=0.0, up=0.0, low=8.0, rate=3.0)])
     r = receivers.tsurf_patches(receivers.read_tsurf(p), receivers.read_fault_geojson(sp), tol_km=1.0)
     assert (r.section == 9).all()
+
+
+def test_ucerf3_xml_matches_geojson(tmp_path):
+    x0, y0 = geo.lonlat_to_utm(-118.0, 35.28)
+    a = geo.azimuth_vector(71.0)[:2]
+    tr = np.array([[x0, y0], [x0 + 5e3 * a[0], y0 + 5e3 * a[1]], [x0 + 12e3 * a[0], y0 + 12e3 * a[1]]])
+    lo, la = geo.utm_to_lonlat(tr[:, 0], tr[:, 1])
+    secs = [dict(id=594, name="Garlock (Central)", lonlat=list(zip(lo, la)), dip=90.0, dipdir=161.01762,
+                 rake=0.0, up=0.0, low=11.5, rate=6.6636),
+            dict(id=0, name="Airport Lake", lonlat=list(zip(lo + 0.5, la + 0.5)), dip=50.0, dipdir=89.4594,
+                 rake=-90.0, up=0.0, low=13.0, rate=0.497298)]
+    fx.write_sections_xml(tmp_path / "fault_sections.xml", secs)
+    fx.write_sections(tmp_path / "s.geojson", secs)
+    sx = receivers.read_sections(tmp_path / "fault_sections.xml")
+    sj = receivers.read_sections(tmp_path / "s.geojson")
+    assert [s.sid for s in sx] == [594, 0] and sx[0].name == "Garlock (Central), Subsection 0"
+    for p, q in zip(sx, sj):
+        assert (p.dip, p.dipdir, p.rake, p.updepth, p.lowdepth, p.slip_rate) == \
+               (q.dip, q.dipdir, q.rake, q.updepth, q.lowdepth, q.slip_rate)
+        assert np.allclose(p.trace_xy, q.trace_xy, atol=1e-6)
+    rx = receivers.section_patches(sx); rj = receivers.section_patches(sj)
+    assert np.allclose(rx.x, rj.x) and np.allclose(rx.n, rj.n) and np.allclose(rx.s, rj.s)
+
+
+def test_tsurf_nad27_to_wgs84(tmp_path):
+    pytest.importorskip("pyproj")
+    v = np.array([[440000.0, 3960000.0, 0.0], [441000.0, 3960000.0, 0.0], [440000.0, 3960000.0, -1000.0]])
+    p = tmp_path / "n27.ts"
+    fx.write_tsurf(p, [("n27", v, np.array([[0, 1, 2]]))])
+    raw = receivers.read_tsurf(p)[0]
+    conv = receivers.read_tsurf(p, src_crs="EPSG:26711")[0]
+    d = conv.verts - raw.verts
+    # NAD27 -> WGS84 at (440000, 3960000): Mac measurement 11-29 with pyproj 3.8.0 / PROJ 9.8.1, no grids,
+    # Transformer.from_crs: dx -79.482, dy +197.078 m (operation 'NAD27 to WGS 84 (6)', USA CONUS west, 7 m)
+    assert d[0, 0] == pytest.approx(-79.482, abs=0.5) and d[0, 1] == pytest.approx(197.078, abs=0.5)
+    pyproj = pytest.importorskip("pyproj")
+    ref = pyproj.Transformer.from_crs("EPSG:26711", "EPSG:32611", always_xy=True).transform(v[:, 0], v[:, 1])
+    assert np.allclose(conv.verts[:, 0], ref[0], atol=0.5) and np.allclose(conv.verts[:, 1], ref[1], atol=0.5)
+    assert np.allclose(d[:, 2], 0.0)
+    info = conv.header["_datum_transform"]
+    assert info["src"] == "EPSG:26711" and info["dst"] == "EPSG:32611" and "NAD27" in info["description"]

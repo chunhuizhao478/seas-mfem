@@ -168,3 +168,50 @@ def test_param_unit_gate_catches_slip_in_metres(tmp_path):
     fx.write_param(q, segs)
     ok, lo, hi = source.implied_rigidity_check(source.read_usgs_param(q))
     assert not ok and lo > 1e12
+
+
+def test_wells_coppersmith_m5():
+    L, W = source.wells_coppersmith_size(5.0)
+    assert L * W == pytest.approx(10 ** (-3.49 + 4.55), rel=1e-12)    # 11.48 km^2
+    assert W == pytest.approx(10 ** 0.59, rel=1e-12) and L == pytest.approx(2.95, abs=0.01)
+
+
+def test_mechanism_ensemble_without_ffm(tmp_path):
+    p = tmp_path / "mb.geojson"
+    fx.write_comcat_no_ffm(p)
+    ev = source.read_comcat_event(p)
+    assert ev.ffm_files == {} and len(ev.mechanisms) == 4
+    assert ev.mechanisms[0]["planes"] == [] and ev.planes[0] == (106.2, 48.07, 78.4)
+    assert ev.m0_nm == 3.724e16                       # preferred (first) tensor's moment
+    ms = source.mechanism_sources(ev)
+    assert len(ms) == 6                               # 2 USGS tensors + 1 first motion, 2 planes each
+    for label, m in ms:
+        mech = m.meta["mechanism"]
+        mw = (np.log10(mech["m0_nm"]) - 9.1) / 1.5 if mech["m0_nm"] else ev.mag
+        assert m.moment() == pytest.approx(source.moment_from_mw(mw), rel=1e-12)
+        # centred on the hypocentre (12.82 km), well below the surface
+        assert -m.centroid[0, 2] / 1e3 == pytest.approx(12.82, abs=1e-6)
+        assert m.meta["length_km"] * m.meta["width_km"] == pytest.approx(10 ** (-3.49 + 0.91 * mw), rel=1e-12)
+    # first-motion product has no moment: sized from the event magnitude
+    fmv = [m for _, m in ms if m.meta["mechanism"]["product"] == "focal-mechanism"]
+    assert len(fmv) == 2 and fmv[0].meta["width_km"] == pytest.approx(10 ** (-1.01 + 0.32 * 5.01))
+
+
+def test_mechanism_sources_pass_jump_test(tmp_path):
+    pytest.importorskip("cutde")
+    p = tmp_path / "mb.geojson"
+    fx.write_comcat_no_ffm(p)
+    for label, m in source.mechanism_sources(source.read_comcat_event(p)):
+        ok, r = source.jump_test(m, -1)
+        assert ok, (label, r)
+
+
+def test_c1_check_mechanisms_with_extra_planes(tmp_path, capsys):
+    pytest.importorskip("cutde")
+    from coulomb import c1_check
+    p = tmp_path / "mb.geojson"
+    fx.write_comcat_no_ffm(p)
+    rc = c1_check.main(["--event-file", str(p), "--mechanisms", "--plane", "95/46/62", "313/51/116",
+                        "--out", str(tmp_path / "o")])
+    out = capsys.readouterr().out
+    assert rc == 0 and out.count("GATE jump test") == 8 and "(313/51/116)" in out

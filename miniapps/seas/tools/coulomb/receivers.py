@@ -23,9 +23,13 @@ class TSurf:
     header: dict = field(default_factory=dict)
 
 
-def read_tsurf(path):
+def read_tsurf(path, src_crs=None, zone=11):
     """All 'GOCAD TSurf' objects in a file. Handles VRTX/PVRTX, ATOM/PATOM,
-    several TFACE blocks, HEADER{...} and ZPOSITIVE Depth (then z -> -z)."""
+    several TFACE blocks, HEADER{...} and ZPOSITIVE Depth (then z -> -z).
+    src_crs: the file's horizontal CRS when it is not WGS84 UTM `zone`; CFM 7.0
+    is 'EPSG:26711' (UTM 11N, NAD27; CFM7.0 README), about 212 m from WGS84 in
+    southern California. Vertices are then converted with geo.datum_to_wgs84_utm
+    and each TSurf.header gets '_datum_transform' (what PROJ used)."""
     objs = []
     cur = None
     in_header = False
@@ -72,6 +76,12 @@ def read_tsurf(path):
                 cur = None
     if cur is not None and cur["tris"]:
         raise ValueError(f"{path}: TSurf object without END")
+    if src_crs is not None:
+        for o in objs:
+            if len(o.verts):
+                x, y, info = geo.datum_to_wgs84_utm(o.verts[:, 0], o.verts[:, 1], src_crs, zone)
+                o.verts = np.stack([x, y, o.verts[:, 2]], 1)
+                o.header["_datum_transform"] = info
     return objs
 
 
@@ -127,6 +137,45 @@ def read_fault_geojson(path, zone=11):
                            lowdepth=float(p["LowDepth"]), slip_rate=float(p.get("SlipRate", np.nan)),
                            trace_xy=xy, trace_depth=dep))
     return out
+
+
+def read_fault_sections_xml(path, zone=11):
+    """UCERF3 (old OpenSHA) fault_sections.xml, e.g. from
+    branch_averaged_ucerf3_sol_FM3_1.zip (Zenodo 5519802). Layout (checked on
+    the FM3.1 file, 2606 sections): <OpenSHA><FaultSectionPrefDataList> holds
+    one element per section (tag i0, i1, ...), attributes sectionId,
+    sectionName, aveLongTermSlipRate (mm/yr), aveDip, aveRake, aveUpperDepth,
+    aveLowerDepth (km), dipDirection (deg), parentSectionName; child
+    <FaultTrace> with <Location Latitude Longitude Depth/> points. The
+    <ZonePolygon> child is the parent fault's zone and is not used."""
+    import xml.etree.ElementTree as ET
+    root = ET.parse(path).getroot()
+    lst = root.find("FaultSectionPrefDataList")
+    if lst is None:
+        raise ValueError(f"{path}: no FaultSectionPrefDataList element")
+    out = []
+    for el in lst:
+        a = el.attrib
+        tr = el.find("FaultTrace")
+        if tr is None:
+            raise ValueError(f"{path}: section {a.get('sectionId')} has no FaultTrace")
+        locs = [(float(l.get("Longitude")), float(l.get("Latitude")), float(l.get("Depth", "0")))
+                for l in tr.findall("Location")]
+        c = np.array(locs, float)
+        x, y = geo.lonlat_to_utm(c[:, 0], c[:, 1], zone)
+        out.append(Section(sid=int(a["sectionId"]), name=a.get("sectionName", a["sectionId"]),
+                           dip=float(a["aveDip"]), dipdir=float(a["dipDirection"]), rake=float(a["aveRake"]),
+                           updepth=float(a["aveUpperDepth"]), lowdepth=float(a["aveLowerDepth"]),
+                           slip_rate=float(a.get("aveLongTermSlipRate", "nan")),
+                           trace_xy=np.stack([x, y], 1), trace_depth=c[:, 2]))
+    return out
+
+
+def read_sections(path, zone=11):
+    """Fault sections from .xml (UCERF3 / old OpenSHA) or .geojson/.json (OpenSHA GeoJSON)."""
+    if str(path).lower().endswith(".xml"):
+        return read_fault_sections_xml(path, zone)
+    return read_fault_geojson(path, zone)
 
 
 # ---------------------------------------------------------------- patches
