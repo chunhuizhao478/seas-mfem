@@ -51,5 +51,30 @@ grep -q "^file = \"$MESH\"" "$NAME.toml"
 
 # ---- partition once (serial), then run ----------------------------------------
 "$PFF/pff_partition" -m "$MESH" -np "$SLURM_NTASKS" -o "$RUN/parts_np$SLURM_NTASKS"
-ibrun "$PFF/pff_driver" -c "$RUN/$NAME.toml" -o "$RUN/out" -pm "$RUN/parts_np$SLURM_NTASKS" -pv 3300
+# Start-up watchdog: Vista 1176234 (eta 0.70) hung after MPI start-up for 11.7 h with no
+# pff_driver banner and no out/ (same binary/mesh/partition ran fine in 1176233). If out/
+# (created by rank 0 after mesh read and setup) is missing after STARTUP_LIMIT s, dump
+# per-node process states and gdb backtraces to $RUN/stall_traces/ and stop the job.
+STARTUP_LIMIT=${STARTUP_LIMIT:-1800}
+ibrun "$PFF/pff_driver" -c "$RUN/$NAME.toml" -o "$RUN/out" -pm "$RUN/parts_np$SLURM_NTASKS" -pv 3300 &
+DRV=$!
+(
+   waited=0
+   while [ "$waited" -lt "$STARTUP_LIMIT" ]; do
+      sleep 30; waited=$((waited + 30))
+      [ -d "$RUN/out" ] && exit 0
+      kill -0 "$DRV" 2>/dev/null || exit 0
+   done
+   echo "startup watchdog: no $RUN/out after ${STARTUP_LIMIT} s ($(date)), capturing traces"
+   mkdir -p "$RUN/stall_traces"
+   srun --overlap -N "$SLURM_NNODES" --ntasks-per-node=1 bash -c '
+      out="'"$RUN"'/stall_traces/$(hostname)"
+      ps -u "$USER" -o pid,stat,wchan:32,etime,pcpu,cmd > "$out.ps" 2>&1
+      for p in $(pgrep -u "$USER" pff_driver | head -4); do
+         timeout 120 gdb -p "$p" -batch -ex "thread apply all bt" > "${out}_$p.bt" 2>&1
+      done' || echo "startup watchdog: trace capture failed"
+   echo "startup watchdog: stopping the job"
+   scancel "$SLURM_JOB_ID"
+) &
+wait "$DRV"
 echo "finished $(date)"
