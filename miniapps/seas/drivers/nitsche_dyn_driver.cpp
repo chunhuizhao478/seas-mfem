@@ -379,7 +379,14 @@ namespace
 {
 
 /// P3's measured stable constants C(p), p = 1..4 (dt = cfl C(p) h/(p^2 c_p)).
-const real_t kCeig[5] = {0.0, 0.113, 0.212, 0.282, 0.332};
+/// p = 5, 6 (wave plan rev7, phase K2): 2/omega_max by power iteration with
+/// the matrix-free operator on the 3x3x2 box (seas_test_nitsche_p3 --cfl-mf:
+/// 0.37137, 0.40041), less 1% and cut to three digits.  Entries 1 to 4 are
+/// unchanged.
+const real_t kCeig[7] = {0.0, 0.113, 0.212, 0.282, 0.332, 0.367, 0.396};
+/// The assembled path stops at this order (its matrices per tet grow as
+/// p^6); above it only --matrix-free 1 runs.
+constexpr int kMaxAssembledOrder = 4;
 
 int g_rank = 0;
 
@@ -1226,7 +1233,10 @@ int main(int argc, char *argv[])
       MFEM_VERIFY(miss.empty(), "deck table " << miss << ": a misspelt option table would "
                   "leave the option off; fix the name");
    }
-   MFEM_VERIFY(p >= 1 && p <= 4, "order p must be in 1..4 (P3 constants); got " << p);
+   MFEM_VERIFY(p >= 1 && p <= 6, "order p must be in 1..6 (the C(p) table); got " << p);
+   MFEM_VERIFY(p <= kMaxAssembledOrder || matrix_free == 1, "order p = " << p << " runs only with "
+               "the matrix-free operator: add --matrix-free 1 (the assembled path covers p <= "
+               << kMaxAssembledOrder << ")");
    MFEM_VERIFY(cfl > 0.0 && cfl <= 1.0, "[numerics] cfl (fraction of C(p)) must be in (0,1]");
    MFEM_VERIFY(!lts_on || cfl <= 0.6, "[numerics] cfl = " << cfl << ": local time stepping "
                "needs cfl <= 0.6 (the accepted multirate step limit; undamped resonance bands "

@@ -23,6 +23,17 @@
 //                                                       Dirichlet data)
 //        mpirun -np 2 ./seas_test_nitsche_p3 --np2      (T-09(d), T-10,
 //                                                       ComputeMaxDt)
+//        mpirun -np N ./seas_test_nitsche_p3 --cfl-mf [pmax] [--big]
+//                                            [--bisect pb] [--pmin p0]
+//        mpirun -np N ./seas_test_nitsche_p3 --waves-mf [p0 [p1]]
+//                                                       (K2: plane-wave
+//                                                       convergence, matrix-
+//                                                       free, p = p0..p1)
+//                                                       (wave plan rev7, K2:
+//                                                       C(p), p = 1..pmax
+//                                                       (default 6), with the
+//                                                       matrix-free operator;
+//                                                       see TestCFLMatrixFree)
 // The time step for T-09(d)/T-10 is C_use * h_min/(p^2 c_p) with C_use =
 // 0.5 * C_eig rounded to 2 significant digits (np-independent).
 //
@@ -335,6 +346,128 @@ static void TestCFL(ParMesh &pmesh, Mesh &smesh, int p, real_t &C_bis_out,
    C_eig_out = r.C_eig;
 }
 
+// ------------------------------------------------ K2: C(p) matrix-free
+// Wave plan rev7, phase K2.  The stable constant C(p) of
+// dt = C h_min/(p^2 c_p) with the matrix-free operator
+// (NitscheWaveOperator::SetMatrixFree; at p >= 3 the reference mass
+// inverse), for the orders whose assembled matrices are too large to keep:
+//   C_eig  2/omega_max by power iteration on M^{-1} K: v <- M^{-1} K v,
+//          lambda = v.(M^{-1} K v) / v.v (no assembled mass matrix),
+//          converged to a relative change below 1e-8;
+//   C_bis  (bisect) the largest stable C by bisection on blow-up over 1000
+//          steps, as T-09(c), with the matrix-free operator.
+//          For p <= pb (--bisect pb, default 6).
+// With asm_ref the assembled C_eig of MeasureCFL (the Rayleigh quotient
+// v.Kv / v.Mv of T-09(c), stopped at a relative change of 1e-6, which leaves
+// omega_max^2 low by a few 1e-4) is printed beside it and must agree to 1e-3.
+static real_t PowerIterationMF(NitscheWaveOperator &op, real_t tol, int max_it, int &iters)
+{
+   MPI_Comm comm = op.GetMesh().GetComm();
+   const int n = op.Height();
+   Vector v(n), Kv(n), w(n);
+   v.Randomize(4242 + g_rank);
+   v -= 0.5;
+   v /= Norm(v, comm);
+   real_t lam_old = 0.0, lam = 0.0;
+   for (iters = 1; iters <= max_it; ++iters)
+   {
+      op.ApplyStiffness(v, Kv);
+      op.Mass().Apply(Kv, w);
+      lam = Dot(v, w, comm);   // |v| = 1
+      if (iters > 1 && std::abs(lam - lam_old) < tol * std::abs(lam)) { break; }
+      lam_old = lam;
+      v = w;
+      v /= Norm(v, comm);
+   }
+   return lam;
+}
+
+static bool BlowsUpMF(ParMesh &pmesh, int p, real_t dt, int nsteps)
+{
+   auto op = std::make_unique<NitscheWaveOperator>(pmesh, p, TPV102Material(), MakeBC());
+   op->SetMatrixFree(true);
+   op->SetTimeStep(dt);
+   const int n = op->Height();
+   Vector U(n), V(n);
+   U.Randomize(777 + g_rank);
+   U -= 0.5;
+   V = 0.0;
+   MPI_Comm comm = pmesh.GetComm();
+   const real_t n0 = Norm(U, comm);
+   real_t t = 0.0;
+   CentralDifferenceSolver ode;
+   ode.Init(*op);
+   for (int s = 0; s < nsteps; ++s)
+   {
+      real_t dts = dt;
+      ode.Step(U, V, t, dts);
+      if (s % 50 == 49 || s == nsteps - 1)
+      {
+         const real_t nu = Norm(U, comm);
+         if (!std::isfinite(nu) || nu > 1e3 * n0) { return true; }
+      }
+   }
+   return false;
+}
+
+static void TestCFLMatrixFree(ParMesh &pmesh, Mesh &smesh, int p, const char *mesh_name,
+                              bool asm_ref, bool bisect, real_t &C_eig_out, real_t &C_bis_out)
+{
+   if (g_rank == 0) { std::cout << "\n=== K2 C(p) matrix-free, " << mesh_name << " box, p = " << p << " ===\n"; }
+   auto op = std::make_unique<NitscheWaveOperator>(pmesh, p, TPV102Material(), MakeBC());
+   op->SetMatrixFree(true);
+   const real_t dt_unit = ComputeMaxDt(op->Sample(), pmesh, p, 1.0);
+   int it = 0;
+   const double t0 = Now();
+   const real_t w2 = PowerIterationMF(*op, 1e-8, 200000, it);
+   const real_t C_eig = (2.0 / std::sqrt(w2)) / dt_unit;
+   if (g_rank == 0)
+   {
+      std::cout << std::setprecision(8) << "  [" << mesh_name << ", p=" << p << "] vsize=" << op->Height()
+                << ", matrix-free " << (op->MatrixFreeActive() ? "on" : "OFF") << ", reference mass inverse "
+                << (op->ReferenceMassInverse() ? "on" : "off") << "; omega_max^2 = " << w2 << " after "
+                << it << " power iterations (" << std::setprecision(3) << Now() - t0 << " s); C_eig = "
+                << std::setprecision(6) << C_eig << "\n";
+   }
+   TEST_ASSERT(op->MatrixFreeActive() && it < 200000, "matrix-free power iteration converged");
+   op.reset();
+   if (asm_ref)
+   {
+      CflResult r = MeasureCFL(pmesh, smesh, p, mesh_name);
+      const real_t rel = std::abs(r.C_eig - C_eig) / r.C_eig;
+      if (g_rank == 0)
+      {
+         std::cout << std::setprecision(6) << "    assembled C_eig = " << r.C_eig << ", rel. difference "
+                   << rel << "\n";
+      }
+      TEST_ASSERT(rel <= 1e-3, "matrix-free C_eig agrees with the assembled one to 1e-3");
+   }
+   C_eig_out = C_eig;
+   C_bis_out = 0.0;
+   if (bisect)
+   {
+      real_t lo = 0.8 * C_eig, hi = 1.2 * C_eig;
+      const int nsteps = 1000;
+      int guard = 0;
+      while (BlowsUpMF(pmesh, p, lo * dt_unit, nsteps) && guard++ < 10) { lo *= 0.7; }
+      guard = 0;
+      while (!BlowsUpMF(pmesh, p, hi * dt_unit, nsteps) && guard++ < 10) { hi *= 1.3; }
+      while ((hi - lo) / hi > 0.01)
+      {
+         const real_t mid = 0.5 * (lo + hi);
+         if (BlowsUpMF(pmesh, p, mid * dt_unit, nsteps)) { hi = mid; } else { lo = mid; }
+      }
+      const real_t rel = std::abs(lo - C_eig) / C_eig;
+      if (g_rank == 0)
+      {
+         std::cout << std::setprecision(6) << "    bisection: largest stable C = " << lo
+                   << " (first unstable " << hi << "), |C_bis - C_eig|/C_eig = " << rel << "\n";
+      }
+      TEST_ASSERT(rel <= 0.0101, "C_CFL bisection (matrix-free) agrees with 2/omega_max to 1%");
+      C_bis_out = lo;
+   }
+}
+
 // ------------------------------------------------------------------- T-09(d)
 static void TestVerletPin(ParMesh &pmesh, int p, real_t C_use)
 {
@@ -620,7 +753,7 @@ struct PlaneWave
    }
 };
 
-static PlaneWave MakePlaneWave(bool pwave)
+static PlaneWave MakePlaneWave(bool pwave, real_t wavelength = 120.0e3)
 {
    const real_t cp = std::sqrt((TPV102Params::lambda + 2.0 * TPV102Params::mu)
                                / TPV102Params::rho);
@@ -628,7 +761,7 @@ static PlaneWave MakePlaneWave(bool pwave)
    real_t n[3] = {1.0, 0.7, 0.4};
    const real_t nn = std::sqrt(n[0]*n[0] + n[1]*n[1] + n[2]*n[2]);
    for (auto &c : n) { c /= nn; }
-   const real_t kmag = 2.0 * M_PI / 120.0e3;     // wavelength 120 km
+   const real_t kmag = 2.0 * M_PI / wavelength;  // default wavelength 120 km
    PlaneWave w;
    for (int i = 0; i < 3; i++) { w.k[i] = kmag * n[i]; }
    if (pwave)
@@ -708,6 +841,86 @@ static void TestPlaneWaveConvergence(int p, real_t C_use, bool pwave)
                 << "\n  observed L2 order: " << r1 << ", " << r2
                 << " (expected ~" << p + 1 << ")\n";
    }
+   TEST_ASSERT(r2 > p + 0.5, "plane-wave L2 order on the finest pair > p + 0.5");
+}
+
+// ------------------------------------------- K2: plane waves, matrix-free
+// Wave plan rev7, phase K2: T-09(a) with the matrix-free operator (at p >= 3
+// the reference mass inverse), for p = 1 to 6.  Boxes of 2x2x1, 4x4x2 and
+// 6x6x3 hexes (30, 15 and 10 km cells; 96, 768 and 2592 tets), exact
+// Dirichlet data, T = 1 s.  The wavelength shrinks with p (120 km at
+// p <= 3, then 60, 40, 30 km) so that the spatial error stays well above
+// round-off on the finest box.  dt: from the finest box at C_use, halved
+// (up to 8 times) until the finest-box error changes by less than 1%.
+// Check: observed L2 order on the finest pair > p + 0.5.
+static void TestPlaneWaveConvergenceMF(int p, real_t C_use, bool pwave)
+{
+   const char *name = pwave ? "P" : "S";
+   const real_t lam_p[7] = {0.0, 120.0e3, 120.0e3, 120.0e3, 60.0e3, 40.0e3, 30.0e3};
+   const real_t wavelength = lam_p[p];
+   if (g_rank == 0)
+   {
+      std::cout << "\n=== K2 plane " << name << " wave convergence, matrix-free, p = " << p
+                << ", wavelength " << wavelength / 1e3 << " km ===\n";
+   }
+   const PlaneWave w = MakePlaneWave(pwave, wavelength);
+   ExactFn ue = [w](const Vector &x, real_t t, Vector &u) { w.U(x, t, u); };
+   ExactFn ve = [w](const Vector &x, real_t t, Vector &v) { w.V(x, t, v); };
+   const int nref[3][3] = {{2, 2, 1}, {4, 4, 2}, {6, 6, 3}};
+   std::unique_ptr<ParMesh> pm[3];
+   for (int m = 0; m < 3; m++)
+   {
+      std::unique_ptr<Mesh> sm(BoxMeshExt(nref[m][0], nref[m][1], nref[m][2],
+                                          2 * kL, 2 * kL, kL, NAN));
+      pm[m] = std::make_unique<ParMesh>(MPI_COMM_WORLD, *sm);
+   }
+   auto make = [&](int m)
+   {
+      auto op = MakeWaveOp(*pm[m], p, TPV102Material(), ue);
+      op->SetMatrixFree(true);
+      return op;
+   };
+   const real_t T = 1.0;
+   const double t0 = Now();
+   auto op_f = make(2);
+   real_t dt = C_use * ComputeMaxDt(op_f->Sample(), *pm[2], p, 1.0);
+   int nsteps = (int) std::ceil(T / dt);
+   dt = T / nsteps;
+   real_t e_dt = RunExact(*op_f, ue, ve, dt, nsteps);
+   const bool mf_on = op_f->MatrixFreeActive(), ref_on = op_f->ReferenceMassInverse();
+   real_t change = 1.0;
+   for (int halvings = 0; halvings < 8; ++halvings)
+   {
+      auto op_h = make(2);
+      const real_t e_half = RunExact(*op_h, ue, ve, 0.5 * dt, 2 * nsteps);
+      change = std::abs(e_dt - e_half) / e_half;
+      if (g_rank == 0)
+      {
+         std::cout << std::setprecision(6) << "  finest mesh: dt = " << dt << " s err " << e_dt
+                   << ", dt/2 err " << e_half << ", relative change " << change << "\n" << std::flush;
+      }
+      if (change < 0.01) { break; }
+      dt *= 0.5; nsteps *= 2; e_dt = e_half;
+   }
+   TEST_ASSERT(mf_on && (ref_on == (p >= 3)), "matrix-free on, reference mass inverse at p >= 3");
+   TEST_ASSERT(change < 0.01, "time error negligible at finest mesh (<1%)");
+   real_t err[3];
+   err[2] = e_dt;
+   for (int m = 0; m < 2; m++)
+   {
+      auto op = make(m);
+      err[m] = RunExact(*op, ue, ve, dt, nsteps);
+   }
+   const real_t r1 = std::log2(err[0] / err[1]);
+   const real_t r2 = std::log(err[1] / err[2]) / std::log(1.5);
+   if (g_rank == 0)
+   {
+      std::cout << std::setprecision(6) << "  dt = " << dt << " s (" << nsteps << " steps), T = " << T
+                << " s, rel L2 error on 2x2x1 / 4x4x2 / 6x6x3 hex boxes: " << err[0] << ", " << err[1]
+                << ", " << err[2] << "\n  observed L2 order: " << r1 << ", " << r2 << " (expected ~"
+                << p + 1 << "); " << std::setprecision(3) << Now() - t0 << " s\n";
+   }
+   TEST_ASSERT(err[2] > 1e-10, "finest-box error above round-off (1e-10)");
    TEST_ASSERT(r2 > p + 0.5, "plane-wave L2 order on the finest pair > p + 0.5");
 }
 
@@ -945,6 +1158,29 @@ int main(int argc, char *argv[])
    const bool np2 = (argc > 1 && std::string(argv[1]) == "--np2");
    const bool waves = (argc > 1 && std::string(argv[1]) == "--waves");
    const bool t18 = (argc > 1 && std::string(argv[1]) == "--t18");
+   const bool cfl_mf = (argc > 1 && std::string(argv[1]) == "--cfl-mf");
+   const bool waves_mf = (argc > 1 && std::string(argv[1]) == "--waves-mf");
+   if (waves_mf)
+   {
+      // K2: plane-wave convergence with the matrix-free operator, p = p0..p1
+      // (--waves-mf [p0 [p1]], default 1 6), at half the driver's C(p)
+      // (a copy of kCeig in drivers/nitsche_dyn_driver.cpp: keep the two in
+      // step, or this test no longer covers the driver's step)
+      const real_t C_half[7] = {0.0, 0.5 * 0.113, 0.5 * 0.212, 0.5 * 0.282, 0.5 * 0.332,
+                                0.5 * 0.367, 0.5 * 0.396};
+      const int p0 = argc > 2 ? std::atoi(argv[2]) : 1, p1 = argc > 3 ? std::atoi(argv[3]) : 6;
+      for (int p = std::max(p0, 1); p <= std::min(p1, 6); p++)
+      {
+         TestPlaneWaveConvergenceMF(p, C_half[p], true);
+         TestPlaneWaveConvergenceMF(p, C_half[p], false);
+      }
+      if (g_rank == 0)
+      {
+         std::cout << "\n=== Summary: " << num_passed << "/" << num_tests
+                   << " passed, " << num_failed << " failed ===\n";
+      }
+      return (num_failed == 0) ? 0 : 1;
+   }
    if (g_rank == 0)
    {
       std::cout << "=== Nitsche P3 (fault-free explicit elastodynamics) on "
@@ -956,6 +1192,40 @@ int main(int argc, char *argv[])
    std::unique_ptr<Mesh> big(BoxMesh(6, 6, 3));
    ParMesh psmall(MPI_COMM_WORLD, *small);
    ParMesh pbig(MPI_COMM_WORLD, *big);
+
+   if (cfl_mf)
+   {
+      // K2: C(p), p = 1..pmax, matrix-free; the assembled C_eig beside it up
+      // to p = 4 on the small box (and p = 3 on the big one, as the base suite)
+      int pmax = 6, pbis = 6, pmin = 1;
+      bool with_big = false;
+      for (int i = 2; i < argc; i++)
+      {
+         if (std::string(argv[i]) == "--big") { with_big = true; }
+         else if (std::string(argv[i]) == "--bisect" && i + 1 < argc) { pbis = std::atoi(argv[++i]); }
+         else if (std::string(argv[i]) == "--pmin" && i + 1 < argc) { pmin = std::atoi(argv[++i]); }
+         else { pmax = std::atoi(argv[i]); }
+      }
+      real_t Ce[7] = {0}, Cb[7] = {0}, Cg[7] = {0}, dummy = 0;
+      for (int p = pmin; p <= pmax && p <= 6; p++)
+      {
+         TestCFLMatrixFree(psmall, *small, p, "3x3x2", p <= 4, p <= pbis, Ce[p], Cb[p]);
+         if (with_big) { TestCFLMatrixFree(pbig, *big, p, "6x6x3", p <= 3, false, Cg[p], dummy); }
+      }
+      if (g_rank == 0)
+      {
+         std::cout << "\n  C(p) table, matrix-free (dt = C h_min/(p^2 c_p)):\n"
+                   << "    p   C_eig 3x3x2   C_bis 3x3x2   C_eig 6x6x3\n";
+         for (int p = pmin; p <= pmax && p <= 6; p++)
+         {
+            std::cout << "    " << p << "   " << std::setprecision(5) << Ce[p] << "       " << Cb[p]
+                      << "       " << Cg[p] << "\n";
+         }
+         std::cout << "\n=== Summary: " << num_passed << "/" << num_tests
+                   << " passed, " << num_failed << " failed ===\n";
+      }
+      return (num_failed == 0) ? 0 : 1;
+   }
 
    // C_use(p) = 0.5 * C_eig on the small box, rounded to 2 sig. digits.
    real_t C_use[5] = {0, 0, 0, 0, 0};
