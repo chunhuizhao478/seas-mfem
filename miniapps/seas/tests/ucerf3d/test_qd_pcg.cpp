@@ -37,6 +37,7 @@
 // Exit code 0 when every check passes.
 
 #include "mfem.hpp"
+#include "../../common/seas_device.hpp"
 #include "../../domain/elasticity_operator.hpp"
 #include "../../constitutive/linear_elastic.hpp"
 #include "../../config/bp5_params.hpp"
@@ -241,6 +242,7 @@ int main(int argc, char *argv[])
    std::string device_str = "cpu", hypre_str = "device", guess = "zero";
    std::string write_file, compare_file;
    real_t uq5_tol = 1e-13;
+   int device_id = -1;
    OptionsParser args(argc, argv);
    args.AddOption(&mesh_file, "-m", "--mesh", "Gmsh mesh (T-plane).");
    args.AddOption(&order, "-o", "--order", "Polynomial order.");
@@ -254,6 +256,9 @@ int main(int argc, char *argv[])
    args.AddOption(&device_str, "-dev", "--device", "mfem device: cpu, debug or cuda.");
    args.AddOption(&hypre_str, "-hy", "--hypre",
                   "With a device: hypre on the device (default) or on the host.");
+   args.AddOption(&device_id, "-did", "--device-id",
+                  "GPU of every rank (default -1: the node-local rank modulo "
+                  "the visible GPUs, as seas_fd_cycle_driver).");
    args.AddOption(&write_file, "-w", "--write",
                   "U-Q5 (Q1.4): write the PCG displacements and fault tractions "
                   "to FILE.<rank> (the host run).");
@@ -274,7 +279,9 @@ int main(int argc, char *argv[])
    // The mfem device and hypre as seas_fd_cycle_driver sets them (plan rev5
    // Q1.4): before any mesh; hypre where the Device put it, or on the host.
    MFEM_VERIFY(hypre_str == "device" || hypre_str == "host", "--hypre");
-   Device device(device_str.c_str());
+   MFEM_VERIFY(device_id >= -1, "--device-id N needs N >= 0");
+   const int my_gpu = seas::SelectDeviceId(device_str, device_id, MPI_COMM_WORLD);
+   Device device(device_str.c_str(), my_gpu);
    if (device_str != "cpu")
    {
       if (hypre_str == "host")
@@ -289,6 +296,15 @@ int main(int argc, char *argv[])
       {
          device.Print();
          std::cout << "hypre: on the " << (HypreUsingGPU() ? "device" : "host") << "\n";
+      }
+      // which GPU each rank uses (the solve time depends on it)
+      std::vector<int> gpus(Mpi::WorldSize(), 0);
+      MPI_Gather(&my_gpu, 1, MPI_INT, gpus.data(), 1, MPI_INT, 0, MPI_COMM_WORLD);
+      if (myrank == 0)
+      {
+         std::cout << "device id of ranks 0.." << Mpi::WorldSize() - 1 << ":";
+         for (int g : gpus) { std::cout << " " << g; }
+         std::cout << "\n";
       }
    }
    if (refuse) { return Refuse(refuse, mesh_file); }
