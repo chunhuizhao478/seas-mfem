@@ -306,9 +306,9 @@ public:
    /// Peak pressure on the pressure boundary (max over its nodes of Peak(x)).
    real_t PeakOnPressureBoundary() const { return peak_max_; }
 
-private:
-   int Block(int i, int r, int c) const { return (r * dim_ + c) * nt_ + i; }
-
+   // nvcc: a method that hosts an extended __host__ __device__ lambda
+   // (mfem::forall) must not be private or protected, so the kernel hosts
+   // below are public. Not part of the interface.
    /// y = blockdiag(Ms_) x, one component at a time through contiguous device
    /// scratch vectors (no aliases of x and y: the debug device faults on the
    /// MakeRef aliases once hypre touches them on the host).
@@ -333,6 +333,58 @@ private:
          }
       }
    }
+
+   /// (M_c + h alpha M_L + h C_b) a = rhs, a = 0 on the fixed dofs; PCG with
+   /// the lumped (M + h C_b diag) as Jacobi preconditioner.
+   void SolveConsistent(const Vector &rhs, real_t h, real_t alpha, Vector &a) const
+   {
+      const int n = rhs.Size(), D = dim_;
+      struct Op : public Operator
+      {
+         const ExplicitElasticityOperator &o; real_t h, al;
+         Op(const ExplicitElasticityOperator &o_, real_t h_, real_t al_, int n)
+            : Operator(n), o(o_), h(h_), al(al_) {}
+         void Mult(const Vector &x, Vector &y) const override { o.ApplySystem(h, al, x, y); }
+      } A(*this, h, alpha, n);
+      Vector pdiag(n);
+      pdiag.UseDevice(true);
+      {
+         const int NT = nt_;
+         const auto M = M_.Read();
+         const auto C = Cb_.Read();
+         auto P = pdiag.Write();
+         mfem::forall(n, [=] MFEM_HOST_DEVICE (int k)
+         {
+            const int c = k / NT, i = k % NT;
+            P[k] = (1.0 + h * alpha) * M[i] + h * C[(c * D + c) * NT + i];
+         });
+      }
+      ZeroFixed(pdiag, 1.0);
+      // OperatorJacobiSmoother takes the diagonal itself (it inverts it in Setup)
+      // and keeps a pointer to the essential-dof list, so pass a named one
+      const Array<int> no_ess;
+      OperatorJacobiSmoother P(pdiag, no_ess, 1.0);
+      Vector b(rhs);
+      b.UseDevice(true);
+      ZeroFixed(b);
+      CGSolver cg(vfes_.GetComm());
+      cg.SetOperator(A);
+      cg.SetPreconditioner(P);
+      cg.SetRelTol(1e-12);
+      cg.SetAbsTol(0.0);
+      cg.SetMaxIter(500);
+      cg.SetPrintLevel(0);
+      a.SetSize(n);
+      a.UseDevice(true);
+      a = 0.0;
+      cg.Mult(b, a);
+      MFEM_VERIFY(cg.GetConverged(), "consistent-mass PCG did not converge (" << cg.GetNumIterations()
+                  << " iterations, |r| = " << cg.GetFinalNorm() << ")");
+      ZeroFixed(a);
+   }
+
+private:
+   int Block(int i, int r, int c) const { return (r * dim_ + c) * nt_ + i; }
 
    /// x = A^{-1} r for D = 1, 2, 3 (A row-major with stride 3), by the adjugate.
    static MFEM_HOST_DEVICE void SolveSmall(int D, const real_t *A, const real_t *r, real_t *x)
@@ -385,55 +437,6 @@ private:
       m.Assemble();
       m.Finalize();
       Ms_.reset(m.ParallelAssemble());
-   }
-
-   /// (M_c + h alpha M_L + h C_b) a = rhs, a = 0 on the fixed dofs; PCG with
-   /// the lumped (M + h C_b diag) as Jacobi preconditioner.
-   void SolveConsistent(const Vector &rhs, real_t h, real_t alpha, Vector &a) const
-   {
-      const int n = rhs.Size(), D = dim_;
-      struct Op : public Operator
-      {
-         const ExplicitElasticityOperator &o; real_t h, al;
-         Op(const ExplicitElasticityOperator &o_, real_t h_, real_t al_, int n)
-            : Operator(n), o(o_), h(h_), al(al_) {}
-         void Mult(const Vector &x, Vector &y) const override { o.ApplySystem(h, al, x, y); }
-      } A(*this, h, alpha, n);
-      Vector pdiag(n);
-      pdiag.UseDevice(true);
-      {
-         const int NT = nt_;
-         const auto M = M_.Read();
-         const auto C = Cb_.Read();
-         auto P = pdiag.Write();
-         mfem::forall(n, [=] MFEM_HOST_DEVICE (int k)
-         {
-            const int c = k / NT, i = k % NT;
-            P[k] = (1.0 + h * alpha) * M[i] + h * C[(c * D + c) * NT + i];
-         });
-      }
-      ZeroFixed(pdiag, 1.0);
-      // OperatorJacobiSmoother takes the diagonal itself (it inverts it in Setup)
-      // and keeps a pointer to the essential-dof list, so pass a named one
-      const Array<int> no_ess;
-      OperatorJacobiSmoother P(pdiag, no_ess, 1.0);
-      Vector b(rhs);
-      b.UseDevice(true);
-      ZeroFixed(b);
-      CGSolver cg(vfes_.GetComm());
-      cg.SetOperator(A);
-      cg.SetPreconditioner(P);
-      cg.SetRelTol(1e-12);
-      cg.SetAbsTol(0.0);
-      cg.SetMaxIter(500);
-      cg.SetPrintLevel(0);
-      a.SetSize(n);
-      a.UseDevice(true);
-      a = 0.0;
-      cg.Mult(b, a);
-      MFEM_VERIFY(cg.GetConverged(), "consistent-mass PCG did not converge (" << cg.GetNumIterations()
-                  << " iterations, |r| = " << cg.GetFinalNorm() << ")");
-      ZeroFixed(a);
    }
 
    void AssembleDashpots()

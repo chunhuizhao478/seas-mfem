@@ -142,7 +142,9 @@ public:
 
    int NumQuadraturePoints() const { return nq_; }
 
-private:
+   // nvcc: a method that hosts an extended __host__ __device__ lambda
+   // (mfem::forall) must not be private or protected, so the kernel hosts
+   // below are public. Not part of the interface.
    void ElementForces(const Vector &ue, const Vector &de, Vector &fe, Vector &psi_e,
                       Vector *psi_active = nullptr) const
    {
@@ -199,6 +201,7 @@ private:
       });
    }
 
+private:
    ParFiniteElementSpace &vfes_, &dfes_;
    real_t K_, G_;
    Decomposition dec_;
