@@ -167,6 +167,7 @@ int main(int argc, char *argv[])
    int power_its = 60;
    int pv_interval = 0;
    const char *parts_dir = "";
+   const char *device_config = "cpu";
    OptionsParser args(argc, argv);
    args.AddOption(&config_file, "-c", "--config", "Case TOML file.");
    args.AddOption(&output_override, "-o", "--output-dir", "Override [output] directory.");
@@ -180,12 +181,17 @@ int main(int argc, char *argv[])
                   "Write ParaView output every N steps (0: none).");
    args.AddOption(&parts_dir, "-pm", "--partitioned-mesh",
                   "Read the [mesh] file as per-rank parts written by pff_partition (one per MPI rank).");
+   args.AddOption(&device_config, "-d", "--device",
+                  "MFEM device: cpu, cuda, debug (host memory mirrored and protected: faults on missed syncs).");
    args.Parse();
    if (!args.Good() || std::string(config_file).empty())
    {
       if (Mpi::Root()) { args.PrintUsage(mfem::out); }
       return 1;
    }
+
+   Device device(device_config);
+   if (Mpi::Root()) { device.Print(); }
 
    CaseConfig c = CaseConfigParser::ParseFile(config_file);
    if (std::string(output_override).size()) { c.output_dir = output_override; }
@@ -586,7 +592,15 @@ int main(int argc, char *argv[])
    }
 
    // Work accounting (trapezoidal in u).
+   S.u.UseDevice(true); S.v_half.UseDevice(true); S.F_prev.UseDevice(true);
+   D.UseDevice(true);
+   D.Read();   // valid on the device too: the prolongation copy D -> dL_ then stays there
    Vector u_prev(S.u), fext_prev(n), fdamp_prev(n), fkv_prev(n), fmass_prev(n);
+   Vector du(n), fsum(n), un(n);   // device scratch of the work accounting
+   for (Vector *w : {&u_prev, &fext_prev, &fdamp_prev, &fkv_prev, &fmass_prev, &du, &fsum, &un})
+   {
+      w->UseDevice(true);
+   }
    fext_prev = 0.0; fdamp_prev = 0.0; fkv_prev = 0.0; fmass_prev = 0.0;
    const Vector &f_conf = op.ConfinementVector();   // constant in time
    real_t W_ext = 0.0, W_damp = 0.0, W_kv = 0.0, W_mass = 0.0, W_conf = 0.0;
@@ -748,13 +762,11 @@ int main(int argc, char *argv[])
       }
       if (step_n >= 1)
       {
-         real_t li = 0.0, lo = 0.0;
-         for (int i = 0; i < n; i++)
-         {
-            const real_t du2 = 0.5 * (S.u(i) - u_nm1(i));
-            li += info.f_ext(i) * du2;
-            lo += (info.f_damp(i) + info.f_kv(i) + info.f_mass(i)) * du2;
-         }
+         // du = (u^{n+1} - u^{n-1}) / 2, f = f_damp + f_kv + f_mass
+         add(0.5, S.u, -0.5, u_nm1, du);
+         add(info.f_damp, info.f_kv, fsum);
+         fsum += info.f_mass;
+         const real_t li = info.f_ext * du, lo = fsum * du;
          real_t loc2[2] = {li, lo}, glob2[2];
          MPI_Allreduce(loc2, glob2, 2, MPITypeMap<real_t>::mpi_type, MPI_SUM, comm);
          // The step-n increment belongs to H^{n+1/2}: report the error before adding it.
@@ -767,19 +779,15 @@ int main(int argc, char *argv[])
       // Works up to t^n (info refers to t^n).
       real_t dWe = 0.0, dWd = 0.0, dWk = 0.0, dWm = 0.0, dWc = 0.0;
       {
-         // u^n = S.u - dt v^{n+1/2}
-         Vector un(S.u);
-         un.Add(-dt, S.v_half);
-         for (int i = 0; i < n; i++)
-         {
-            const real_t d_u = un(i) - u_prev(i);
-            // fext_prev and info.f_ext hold pulse + confinement; book them apart
-            dWe += (0.5 * (fext_prev(i) + info.f_ext(i)) - f_conf(i)) * d_u;
-            dWc += f_conf(i) * d_u;
-            dWd += 0.5 * (fdamp_prev(i) + info.f_damp(i)) * d_u;
-            dWk += 0.5 * (fkv_prev(i) + info.f_kv(i)) * d_u;
-            dWm += 0.5 * (fmass_prev(i) + info.f_mass(i)) * d_u;
-         }
+         // u^n = S.u - dt v^{n+1/2}; du = u^n - u^{n-1}
+         add(S.u, -dt, S.v_half, un);
+         subtract(un, u_prev, du);
+         // fext_prev and info.f_ext hold pulse + confinement; book them apart
+         dWc = f_conf * du;
+         dWe = 0.5 * (fext_prev * du + info.f_ext * du) - dWc;
+         dWd = 0.5 * (fdamp_prev * du + info.f_damp * du);
+         dWk = 0.5 * (fkv_prev * du + info.f_kv * du);
+         dWm = 0.5 * (fmass_prev * du + info.f_mass * du);
          u_prev = un;
       }
       real_t loc[5] = {dWe, dWd, dWk, dWm, dWc}, glob[5];
@@ -843,9 +851,7 @@ int main(int argc, char *argv[])
       if (pv && step_n % pv_interval == 0)
       {
          vel.SetFromTrueDofs(info.v_n);
-         Vector un(S.u);
-         un.Add(-dt, S.v_half);
-         disp.SetFromTrueDofs(un);
+         disp.SetFromTrueDofs(un);   // u^n from the work accounting
          dout.SetFromTrueDofs(d_n);
          if (hydromech) { ppout.SetFromTrueDofs(p_n); }
          pv->SetCycle(static_cast<int>(step_n));

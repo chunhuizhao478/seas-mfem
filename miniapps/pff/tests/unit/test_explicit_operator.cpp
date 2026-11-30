@@ -118,19 +118,23 @@ static void Check(Mesh &serial, const char *label)
    v = 0.0;
    for (int i = 0; i < nt; i++) { v(i) = 1.0; }
    op.DashpotForce(v, f);
+   f.HostRead();   // host checks of device results (debug device)
    real_t fx = 0.0, fy = 0.0;
    for (int i = 0; i < nt; i++) { fx += f(i); fy += f(nt + i); }
    TEST_REL(fx, p.density * p.Cp() * face, 1e-12, "dashpot: sum C_xx = rho c_p |face|");
    TEST_ASSERT(std::abs(fy) <= 1e-12 * fx, "dashpot: no xy coupling on a flat x face");
    v = 0.0;
+   v.HostReadWrite();
    for (int i = 0; i < nt; i++) { v(nt + i) = 1.0; }
    op.DashpotForce(v, f);
+   f.HostRead();
    fy = 0.0;
    for (int i = 0; i < nt; i++) { fy += f(nt + i); }
    TEST_REL(fy, p.density * p.Cs() * face, 1e-12, "dashpot: sum C_yy = rho c_s |face|");
 
    // Pressure: -P n |face| with n = +x on the right face.
    const Vector &bv = op.PressureVector();
+   bv.HostRead();
    real_t bx = 0.0, by = 0.0;
    for (int i = 0; i < nt; i++) { bx += bv(i); by += bv(nt + i); }
    TEST_REL(bx, -1e6 * face, 1e-12, "pressure vector = -P n |face| (outward n)");
@@ -166,6 +170,7 @@ static void Check(Mesh &serial, const char *label)
       CentralDifferenceState sm;
       sm.u.SetSize(n); sm.u = 0.0;
       sm.v_half.SetSize(n); sm.v_half = 0.0;
+      sm.v_half.HostReadWrite();
       for (int i = 0; i < nt; i++) { sm.v_half(i) = 1.0; sm.v_half(nt + i) = -0.5; }
       sm.F_prev.SetSize(n); sm.F_prev = 0.0;
       const real_t ke0 = op0.KineticEnergy(sm.v_half);
@@ -179,11 +184,13 @@ static void Check(Mesh &serial, const char *label)
          // trapezoid in u from u^{k-1} to u^k (info at t^k), as in pff_driver
          Vector uk(sm.u);
          uk.Add(-dtm, sm.v_half);
+         uk.HostRead(); info.f_mass.HostRead(); fm_prev.HostRead(); u_prev.HostRead();
          for (int i = 0; i < n; i++) { Wm += 0.5 * (fm_prev(i) + info.f_mass(i)) * (uk(i) - u_prev(i)); }
          u_prev = uk;
          fm_prev = info.f_mass;
          worst_w = std::max(worst_w, std::abs(op0.KineticEnergy(info.v_n) + Wm - ke0) / ke0);
       }
+      sm.v_half.HostRead();
       const real_t a = alpha * dtm;
       const real_t expect = (1.0 - 0.5 * a) * std::pow((1.0 - 0.5 * a) / (1.0 + 0.5 * a), N - 1);
       TEST_REL(sm.v_half(0), expect, 1e-12, "mass damping: discrete decay factor (rigid x)");
@@ -215,6 +222,7 @@ static void Check(Mesh &serial, const char *label)
          pq.confinement_pressure = 1e6;
          ExplicitElasticityOperator opq(V, S, pq, pulse, fixed);
          const Vector &bc = opq.ConfinementVector();
+         bc.HostRead();
          real_t cx = 0.0, cy = 0.0;
          for (int i = 0; i < nt; i++) { cx += bc(i); cy += bc(nt + i); }
          TEST_REL(cx, -1e6 * face, 1e-12, "confinement vector = -P_c n |face|");
@@ -287,6 +295,9 @@ int main(int argc, char *argv[])
 {
    Mpi::Init(argc, argv);
    Hypre::Init();
+   // optional MFEM device (make test also runs "debug": host memory mirrored
+   // and protected, so a missed host/device sync in a kernel faults)
+   Device device(argc > 1 ? argv[1] : "cpu");
    Mesh tri = Mesh::MakeCartesian2D(6, 5, Element::TRIANGLE, true, 1.0, 1.0);
    Check(tri, "triangles");
    Mesh tet = Mesh::MakeCartesian3D(3, 3, 3, Element::TETRAHEDRON, 1.0, 1.0, 1.0);

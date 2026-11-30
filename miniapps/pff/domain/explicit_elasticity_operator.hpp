@@ -19,6 +19,13 @@
 //
 // All vectors here are true-dof vectors. The vector space is byNODES, so true dof
 // (c, i) of the displacement is c * nt + i, with i the true dof of the scalar space.
+//
+// Device (G1): the per-step methods (DashpotForce, ApplySystem, AddMassForce,
+// SolveAcceleration, KineticEnergy, MaxNodalSpeed, ZeroFixed) run as
+// mfem::forall loops on device-resident data (M_, Cb_, the fixed-dof list),
+// so a step moves no state-sized vector between host and device. Assembly
+// stays on the host. The consistent mass Ms_ is a HypreParMatrix: it stays on
+// the device only with a GPU-enabled hypre.
 
 #ifndef MFEM_PFF_EXPLICIT_ELASTICITY_OPERATOR_HPP
 #define MFEM_PFF_EXPLICIT_ELASTICITY_OPERATOR_HPP
@@ -90,15 +97,41 @@ public:
    void DashpotForce(const Vector &v, Vector &f) const
    {
       f.SetSize(v.Size());
-      f = 0.0;
-      const int D = dim_;
-      for (int i = 0; i < nt_; i++)
+      f.UseDevice(true);
+      const int D = dim_, NT = nt_;
+      const auto C = Cb_.Read();
+      const auto V = v.Read();
+      auto F = f.Write();
+      mfem::forall(NT, [=] MFEM_HOST_DEVICE (int i)
+      {
          for (int r = 0; r < D; r++)
          {
             real_t s = 0.0;
-            for (int c = 0; c < D; c++) { s += Cb_(Block(i, r, c)) * v(c * nt_ + i); }
-            f(r * nt_ + i) = s;
+            for (int c = 0; c < D; c++) { s += C[(r * D + c) * NT + i] * V[c * NT + i]; }
+            F[r * NT + i] = s;
          }
+      });
+   }
+
+   /// x(t) = val on the fixed true dofs.
+   void ZeroFixed(Vector &x, real_t val = 0.0) const
+   {
+      const int nf = fixed_.Size();
+      if (nf == 0) { return; }
+      const auto T = fixed_.Read();
+      auto X = x.ReadWrite();
+      mfem::forall(nf, [=] MFEM_HOST_DEVICE (int k) { X[T[k]] = val; });
+   }
+
+   /// y(t) = x(t) on the fixed true dofs.
+   void CopyFixed(const Vector &x, Vector &y) const
+   {
+      const int nf = fixed_.Size();
+      if (nf == 0) { return; }
+      const auto T = fixed_.Read();
+      const auto X = x.Read();
+      auto Y = y.ReadWrite();
+      mfem::forall(nf, [=] MFEM_HOST_DEVICE (int k) { Y[T[k]] = X[T[k]]; });
    }
 
    /// y = (M + h alpha M_L + h C_b) x (M consistent or lumped), y = x on the
@@ -106,36 +139,41 @@ public:
    void ApplySystem(real_t h, real_t alpha, const Vector &x, Vector &y) const
    {
       y.SetSize(x.Size());
+      y.UseDevice(true);
       // inertia M a (consistent or lumped) + h alpha M_L a: the mass damping
       // always uses the lumped mass (AddMassForce), so its implicit part does too
-      if (Ms_)
+      const int D = dim_, NT = nt_;
+      const bool cons = (bool)Ms_;
+      if (cons) { ConsistentMassMult(x, y); }
       {
-         Vector xc, yc;
-         for (int c = 0; c < dim_; c++)
+         const real_t ha = h * alpha;
+         const auto M = M_.Read();
+         const auto X = x.Read();
+         auto Y = cons ? y.ReadWrite() : y.Write();
+         mfem::forall(D * NT, [=] MFEM_HOST_DEVICE (int k)
          {
-            xc.MakeRef(const_cast<Vector &>(x), c * nt_, nt_);
-            yc.MakeRef(y, c * nt_, nt_);
-            Ms_->Mult(xc, yc);
-         }
+            const int i = k % NT;
+            if (cons) { Y[k] += ha * M[i] * X[k]; }
+            else
+            {
+               Y[k] = M[i] * X[k];
+               Y[k] += ha * M[i] * X[k];
+            }
+         });
       }
-      else
-      {
-         for (int c = 0; c < dim_; c++)
-            for (int i = 0; i < nt_; i++) { y(c * nt_ + i) = M_(i) * x(c * nt_ + i); }
-      }
-      for (int c = 0; c < dim_; c++)
-         for (int i = 0; i < nt_; i++) { y(c * nt_ + i) += h * alpha * M_(i) * x(c * nt_ + i); }
-      Vector cx;
-      DashpotForce(x, cx);
-      y.Add(h, cx);
-      for (int t : fixed_) { y(t) = x(t); }
+      DashpotForce(x, cx_);
+      y.Add(h, cx_);
+      CopyFixed(x, y);
    }
 
    /// f += alpha M v with the lumped mass.
    void AddMassForce(real_t alpha, const Vector &v, Vector &f) const
    {
-      for (int c = 0; c < dim_; c++)
-         for (int i = 0; i < nt_; i++) { f(c * nt_ + i) += alpha * M_(i) * v(c * nt_ + i); }
+      const int NT = nt_;
+      const auto M = M_.Read();
+      const auto V = v.Read();
+      auto F = f.ReadWrite();
+      mfem::forall(dim_ * NT, [=] MFEM_HOST_DEVICE (int k) { F[k] += alpha * M[k % NT] * V[k]; });
    }
 
    /// a = ((1 + h alpha) M + h C)^{-1} rhs per node (dim x dim solve where the
@@ -144,27 +182,34 @@ public:
    {
       if (Ms_) { SolveConsistent(rhs, h, alpha, a); return; }
       a.SetSize(rhs.Size());
-      const int D = dim_;
-      for (int i = 0; i < nt_; i++)
+      a.UseDevice(true);
+      const int D = dim_, NT = nt_;
+      const auto M = M_.Read();
+      const auto C = Cb_.Read();
+      const auto HD = has_dashpot_.Read();
+      const auto R = rhs.Read();
+      auto Ao = a.Write();
+      mfem::forall(NT, [=] MFEM_HOST_DEVICE (int i)
       {
-         const real_t m = (1.0 + h * alpha) * M_(i);
-         if (!has_dashpot_[i])
+         const real_t m = (1.0 + h * alpha) * M[i];
+         if (!HD[i])
          {
-            for (int c = 0; c < D; c++) { a(c * nt_ + i) = rhs(c * nt_ + i) / m; }
-            continue;
+            for (int c = 0; c < D; c++) { Ao[c * NT + i] = R[c * NT + i] / m; }
+            return;
          }
-         DenseMatrix A(D);
-         Vector r(D), x(D);
+         real_t A[9], r[3], x[3];
          for (int rr = 0; rr < D; rr++)
          {
-            r(rr) = rhs(rr * nt_ + i);
-            for (int c = 0; c < D; c++) { A(rr, c) = h * Cb_(Block(i, rr, c)) + (rr == c ? m : 0.0); }
+            r[rr] = R[rr * NT + i];
+            for (int c = 0; c < D; c++)
+            {
+               A[rr * 3 + c] = h * C[(rr * D + c) * NT + i] + (rr == c ? m : 0.0);
+            }
          }
-         A.Invert();
-         A.Mult(r, x);
-         for (int c = 0; c < D; c++) { a(c * nt_ + i) = x(c); }
-      }
-      for (int t : fixed_) { a(t) = 0.0; }
+         SolveSmall(D, A, r, x);
+         for (int c = 0; c < D; c++) { Ao[c * NT + i] = x[c]; }
+      });
+      ZeroFixed(a);
    }
 
    /// 1/2 v^T M v (lumped).
@@ -172,35 +217,41 @@ public:
    {
       if (Ms_)
       {
-         Vector vc(nullptr, nt_), y(nt_);
-         real_t s = 0.0;
-         for (int c = 0; c < dim_; c++)
-         {
-            vc.MakeRef(const_cast<Vector &>(v), c * nt_, nt_);
-            Ms_->Mult(vc, y);
-            s += 0.5 * InnerProduct(vfes_.GetComm(), vc, y);
-         }
-         return s;
+         tmp_.SetSize(v.Size());
+         tmp_.UseDevice(true);
+         ConsistentMassMult(v, tmp_);
+         return 0.5 * InnerProduct(vfes_.GetComm(), v, tmp_);
       }
-      real_t s = 0.0;
-      for (int c = 0; c < dim_; c++)
-         for (int i = 0; i < nt_; i++) { s += 0.5 * M_(i) * v(c * nt_ + i) * v(c * nt_ + i); }
-      real_t g = 0.0;
-      MPI_Allreduce(&s, &g, 1, MPITypeMap<real_t>::mpi_type, MPI_SUM, vfes_.GetComm());
-      return g;
+      // 1/2 v . (M v), M v formed per true dof on the device
+      const int NT = nt_;
+      tmp_.SetSize(v.Size());
+      tmp_.UseDevice(true);
+      {
+         const auto M = M_.Read();
+         const auto V = v.Read();
+         auto Y = tmp_.Write();
+         mfem::forall(v.Size(), [=] MFEM_HOST_DEVICE (int k) { Y[k] = M[k % NT] * V[k]; });
+      }
+      return 0.5 * InnerProduct(vfes_.GetComm(), v, tmp_);
    }
 
    /// max over nodes of |v|.
    real_t MaxNodalSpeed(const Vector &v) const
    {
-      real_t m = 0.0;
-      for (int i = 0; i < nt_; i++)
+      const int D = dim_, NT = nt_;
+      tmp_.SetSize(NT);
+      tmp_.UseDevice(true);
       {
-         real_t s = 0.0;
-         for (int c = 0; c < dim_; c++) { s += v(c * nt_ + i) * v(c * nt_ + i); }
-         m = std::max(m, s);
+         const auto V = v.Read();
+         auto Y = tmp_.Write();
+         mfem::forall(NT, [=] MFEM_HOST_DEVICE (int i)
+         {
+            real_t s = 0.0;
+            for (int c = 0; c < D; c++) { s += V[c * NT + i] * V[c * NT + i]; }
+            Y[i] = s;
+         });
       }
-      real_t g = 0.0;
+      real_t m = NT ? tmp_.Normlinf() : 0.0, g = 0.0;
       MPI_Allreduce(&m, &g, 1, MPITypeMap<real_t>::mpi_type, MPI_MAX, vfes_.GetComm());
       return std::sqrt(g);
    }
@@ -211,6 +262,7 @@ public:
    real_t MaxEigenvalue(int iterations) const
    {
       Vector x(vfes_.GetTrueVSize()), y(x.Size()), D0(nt_);
+      x.UseDevice(true); y.UseDevice(true); D0.UseDevice(true);
       D0 = 0.0;
       // Start vector from the node coordinates: independent of the partition.
       {
@@ -225,7 +277,7 @@ public:
          xg.ProjectCoefficient(f);
          xg.GetTrueDofs(x);
       }
-      for (int t : fixed_) { x(t) = 0.0; }
+      ZeroFixed(x);
       real_t lam = 0.0;
       for (int k = 0; k < iterations; k++)
       {
@@ -235,15 +287,18 @@ public:
          lam = InnerProduct(vfes_.GetComm(), x, y);   // Rayleigh quotient, x^T M x = 1
          if (Ms_)
          {
-            for (int t : fixed_) { y(t) = 0.0; }
+            ZeroFixed(y);
             SolveConsistent(y, 0.0, 0.0, x);         // x = M_c^{-1} K x
          }
          else
          {
-            for (int c = 0; c < dim_; c++)
-               for (int i = 0; i < nt_; i++) { x(c * nt_ + i) = y(c * nt_ + i) / M_(i); }
+            const int NT = nt_;
+            const auto M = M_.Read();
+            const auto Y = y.Read();
+            auto X = x.Write();
+            mfem::forall(x.Size(), [=] MFEM_HOST_DEVICE (int k) { X[k] = Y[k] / M[k % NT]; });
          }
-         for (int t : fixed_) { x(t) = 0.0; }
+         ZeroFixed(x);
       }
       return lam;
    }
@@ -254,6 +309,58 @@ public:
 private:
    int Block(int i, int r, int c) const { return (r * dim_ + c) * nt_ + i; }
 
+   /// y = blockdiag(Ms_) x, one component at a time through contiguous device
+   /// scratch vectors (no aliases of x and y: the debug device faults on the
+   /// MakeRef aliases once hypre touches them on the host).
+   void ConsistentMassMult(const Vector &x, Vector &y) const
+   {
+      const int NT = nt_;
+      xc_.SetSize(NT); yc_.SetSize(NT);
+      xc_.UseDevice(true); yc_.UseDevice(true);
+      for (int c = 0; c < dim_; c++)
+      {
+         const int off = c * NT;
+         {
+            const auto X = x.Read();
+            auto Xc = xc_.Write();
+            mfem::forall(NT, [=] MFEM_HOST_DEVICE (int i) { Xc[i] = X[off + i]; });
+         }
+         Ms_->Mult(xc_, yc_);
+         {
+            const auto Yc = yc_.Read();
+            auto Y = y.ReadWrite();
+            mfem::forall(NT, [=] MFEM_HOST_DEVICE (int i) { Y[off + i] = Yc[i]; });
+         }
+      }
+   }
+
+   /// x = A^{-1} r for D = 1, 2, 3 (A row-major with stride 3), by the adjugate.
+   static MFEM_HOST_DEVICE void SolveSmall(int D, const real_t *A, const real_t *r, real_t *x)
+   {
+      if (D == 1) { x[0] = r[0] / A[0]; return; }
+      if (D == 2)
+      {
+         const real_t det = A[0] * A[4] - A[1] * A[3];
+         x[0] = ( A[4] * r[0] - A[1] * r[1]) / det;
+         x[1] = (-A[3] * r[0] + A[0] * r[1]) / det;
+         return;
+      }
+      const real_t c00 = A[4] * A[8] - A[5] * A[7];
+      const real_t c01 = A[5] * A[6] - A[3] * A[8];
+      const real_t c02 = A[3] * A[7] - A[4] * A[6];
+      const real_t det = A[0] * c00 + A[1] * c01 + A[2] * c02;
+      const real_t i10 = A[2] * A[7] - A[1] * A[8];
+      const real_t i11 = A[0] * A[8] - A[2] * A[6];
+      const real_t i12 = A[1] * A[6] - A[0] * A[7];
+      const real_t i20 = A[1] * A[5] - A[2] * A[4];
+      const real_t i21 = A[2] * A[3] - A[0] * A[5];
+      const real_t i22 = A[0] * A[4] - A[1] * A[3];
+      // inverse = adj / det, adj(j, i) = cofactor(i, j)
+      x[0] = (c00 * r[0] + i10 * r[1] + i20 * r[2]) / det;
+      x[1] = (c01 * r[0] + i11 * r[1] + i21 * r[2]) / det;
+      x[2] = (c02 * r[0] + i12 * r[1] + i22 * r[2]) / det;
+   }
+
    void AssembleLumpedMass()
    {
       ParLinearForm m(&sfes_);
@@ -262,10 +369,12 @@ private:
       m.Assemble();
       M_.SetSize(nt_);
       m.ParallelAssemble(M_);
+      M_.HostRead();
       for (int i = 0; i < nt_; i++)
       {
          MFEM_VERIFY(M_(i) > 0.0, "lumped mass is not positive at true dof " << i);
       }
+      M_.UseDevice(true);
    }
 
    void AssembleConsistentMass()
@@ -291,18 +400,26 @@ private:
          void Mult(const Vector &x, Vector &y) const override { o.ApplySystem(h, al, x, y); }
       } A(*this, h, alpha, n);
       Vector pdiag(n);
-      for (int c = 0; c < D; c++)
-         for (int i = 0; i < nt_; i++)
+      pdiag.UseDevice(true);
+      {
+         const int NT = nt_;
+         const auto M = M_.Read();
+         const auto C = Cb_.Read();
+         auto P = pdiag.Write();
+         mfem::forall(n, [=] MFEM_HOST_DEVICE (int k)
          {
-            pdiag(c * nt_ + i) = (1.0 + h * alpha) * M_(i) + h * Cb_(Block(i, c, c));
-         }
-      for (int t : fixed_) { pdiag(t) = 1.0; }
+            const int c = k / NT, i = k % NT;
+            P[k] = (1.0 + h * alpha) * M[i] + h * C[(c * D + c) * NT + i];
+         });
+      }
+      ZeroFixed(pdiag, 1.0);
       // OperatorJacobiSmoother takes the diagonal itself (it inverts it in Setup)
       // and keeps a pointer to the essential-dof list, so pass a named one
       const Array<int> no_ess;
       OperatorJacobiSmoother P(pdiag, no_ess, 1.0);
       Vector b(rhs);
-      for (int t : fixed_) { b(t) = 0.0; }
+      b.UseDevice(true);
+      ZeroFixed(b);
       CGSolver cg(vfes_.GetComm());
       cg.SetOperator(A);
       cg.SetPreconditioner(P);
@@ -311,11 +428,12 @@ private:
       cg.SetMaxIter(500);
       cg.SetPrintLevel(0);
       a.SetSize(n);
+      a.UseDevice(true);
       a = 0.0;
       cg.Mult(b, a);
       MFEM_VERIFY(cg.GetConverged(), "consistent-mass PCG did not converge (" << cg.GetNumIterations()
                   << " iterations, |r| = " << cg.GetFinalNorm() << ")");
-      for (int t : fixed_) { a(t) = 0.0; }
+      ZeroFixed(a);
    }
 
    void AssembleDashpots()
@@ -361,12 +479,15 @@ private:
       for (int k = 0; k < D * D; k++)
       {
          sfes_.GetProlongationMatrix()->MultTranspose(L[k], tmp);
+         tmp.HostRead();
          for (int i = 0; i < nt_; i++) { Cb_(k * nt_ + i) = tmp(i); }
       }
-      has_dashpot_.assign(nt_, false);
+      has_dashpot_.SetSize(nt_);
+      has_dashpot_ = 0;
       for (int i = 0; i < nt_; i++)
          for (int k = 0; k < D * D; k++)
-            if (Cb_(k * nt_ + i) != 0.0) { has_dashpot_[i] = true; }
+            if (Cb_(k * nt_ + i) != 0.0) { has_dashpot_[i] = 1; }
+      Cb_.UseDevice(true);
    }
 
    void AssemblePressure()
@@ -422,6 +543,7 @@ private:
          }
       }
       out.SetSize(vfes_.GetTrueVSize());
+      out.UseDevice(true);
       vfes_.GetProlongationMatrix()->MultTranspose(bL, out);
    }
 
@@ -433,7 +555,8 @@ private:
    int dim_ = 0, nt_ = 0;
    Vector M_, Cb_, b_, bc_;
    std::unique_ptr<HypreParMatrix> Ms_;
-   std::vector<bool> has_dashpot_;
+   Array<int> has_dashpot_;
+   mutable Vector cx_, tmp_, xc_, yc_;   ///< device scratch (ApplySystem, KineticEnergy, MaxNodalSpeed)
    real_t peak_max_ = 0.0;
 };
 

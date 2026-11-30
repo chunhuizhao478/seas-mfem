@@ -68,46 +68,63 @@ public:
              const Vector *f_add = nullptr) const
    {
       const int n = S.u.Size();
+      // device-resident step: every vector below is a device vector and the
+      // loops are mfem::forall (no host access of state-sized data)
+      S.u.UseDevice(true); S.v_half.UseDevice(true); S.F_prev.UseDevice(true);
+      info.F_int.UseDevice(true);
       op_.InternalForce(S.u, D, info.F_int, &info.psi);
       info.f_kv.SetSize(n);
+      info.f_kv.UseDevice(true);
       info.f_kv = 0.0;
       if (zeta > 0.0 && S.dt_prev > 0.0)
       {
-         for (int i = 0; i < n; i++)
-         {
-            info.f_kv(i) = zeta * (info.F_int(i) - S.F_prev(i)) / S.dt_prev;
-         }
+         const real_t dtp = S.dt_prev;
+         const auto F = info.F_int.Read();
+         const auto Fp = S.F_prev.Read();
+         auto K = info.f_kv.Write();
+         mfem::forall(n, [=] MFEM_HOST_DEVICE (int i) { K[i] = zeta * (F[i] - Fp[i]) / dtp; });
       }
       info.f_ext.SetSize(n);
+      info.f_ext.UseDevice(true);
       info.f_ext.Set(s, op_.PressureVector());
+      info.f_conf.UseDevice(true);
       info.f_conf = op_.ConfinementVector();
       info.f_ext += info.f_conf;
 
-      Vector cv;
-      op_.DashpotForce(S.v_half, cv);
-      if (alpha > 0.0) { op_.AddMassForce(alpha, S.v_half, cv); }
-      Vector rhs(n);
-      for (int i = 0; i < n; i++)
+      cv_.UseDevice(true);
+      op_.DashpotForce(S.v_half, cv_);
+      if (alpha > 0.0) { op_.AddMassForce(alpha, S.v_half, cv_); }
+      rhs_.SetSize(n);
+      rhs_.UseDevice(true);
       {
-         rhs(i) = info.f_ext(i) - info.F_int(i) - info.f_kv(i) - cv(i);
+         const auto E = info.f_ext.Read();
+         const auto F = info.F_int.Read();
+         const auto K = info.f_kv.Read();
+         const auto C = cv_.Read();
+         auto R = rhs_.Write();
+         mfem::forall(n, [=] MFEM_HOST_DEVICE (int i) { R[i] = E[i] - F[i] - K[i] - C[i]; });
       }
-      if (f_add) { rhs -= *f_add; }
+      if (f_add) { rhs_ -= *f_add; }
       const real_t dt_avg = (S.dt_prev > 0.0) ? 0.5 * (S.dt_prev + dt) : 0.5 * dt;
       // v^n = v^{n-1/2} + (t^n - t^{n-1/2}) a^n; at the first step v_half holds v^0.
       const real_t h = 0.5 * S.dt_prev;
-      Vector a(n);
-      op_.SolveAcceleration(rhs, h, a, alpha);
+      a_.SetSize(n);
+      a_.UseDevice(true);
+      op_.SolveAcceleration(rhs_, h, a_, alpha);
 
       info.v_n.SetSize(n);
-      add(S.v_half, h, a, info.v_n);
-      for (int t : op_.FixedTrueDofs()) { info.v_n(t) = 0.0; }
+      info.v_n.UseDevice(true);
+      add(S.v_half, h, a_, info.v_n);
+      op_.ZeroFixed(info.v_n);
+      info.f_damp.UseDevice(true);
       op_.DashpotForce(info.v_n, info.f_damp);
       info.f_mass.SetSize(n);
+      info.f_mass.UseDevice(true);
       info.f_mass = 0.0;
       if (alpha > 0.0) { op_.AddMassForce(alpha, info.v_n, info.f_mass); }
 
-      S.v_half.Add(dt_avg, a);
-      for (int t : op_.FixedTrueDofs()) { S.v_half(t) = 0.0; }
+      S.v_half.Add(dt_avg, a_);
+      op_.ZeroFixed(S.v_half);
       S.u.Add(dt, S.v_half);
       S.F_prev = info.F_int;
       S.dt_prev = dt;
@@ -117,6 +134,7 @@ public:
 
 private:
    const ExplicitElasticityOperator &op_;
+   mutable Vector cv_, rhs_, a_;   ///< device scratch of one step
 };
 
 } // namespace pff

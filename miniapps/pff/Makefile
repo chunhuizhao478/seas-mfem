@@ -61,7 +61,10 @@ tests/unit/%: tests/unit/%.cpp $(HEADERS) $(MFEM_LIB_FILE) $(CONFIG_MK)
 test: $(UNIT_BINS)
 	@fail=0; for t in $(UNIT_BINS); do \
 	   echo "=== $$t"; ./$$t > $$t.log 2>&1 && tail -1 $$t.log || { cat $$t.log; fail=1; }; \
-	done; exit $$fail
+	done; \
+	t=tests/unit/test_explicit_operator; echo "=== $$t debug (MFEM debug device)"; \
+	./$$t debug > $$t.debug.log 2>&1 && tail -1 $$t.debug.log || { cat $$t.debug.log; fail=1; }; \
+	exit $$fail
 
 clean:
 	rm -f $(UNIT_BINS) $(DRIVERS) $(VERIFY_PROGS) tests/unit/*.log

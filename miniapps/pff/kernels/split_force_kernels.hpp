@@ -117,6 +117,7 @@ public:
       ElementForces(ue_, de_, fe_, psi_e_);
       Ru_->MultTranspose(fe_, fL_);
       F.SetSize(vfes_.GetTrueVSize());
+      F.UseDevice(true);
       vfes_.GetProlongationMatrix()->MultTranspose(fL_, F);
       if (psi_total)
       {
