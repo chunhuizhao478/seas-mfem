@@ -292,6 +292,23 @@ cycle-owned-check:
 	done; \
 	echo "PASSED: every changed file is under an owned path, a hook file changed by additions only, or an import (rule M1)"
 
+# The static Okada check of the BP5 dip stress near the free surface
+# (/mnt/project-files/scec-database/bp5-dip-okada/bp5-dip-okada-plan-rev2.pdf):
+# one static solve on a deck's mesh against Okada (1992); a measurement, not
+# part of cycle-all.  Run from miniapps/seas:
+#   mpirun -np N ./seas_test_bp5_okada_static --deck <deck> [--order P] [--solver S]
+CYCLE_OKADA_SRC = tests/cycle/test_bp5_okada_static.cpp
+CYCLE_OKADA_OBJ = $(CYCLE_OKADA_SRC:.cpp=.o)
+$(CYCLE_OKADA_OBJ): %.o: $(SRC)%.cpp tests/cycle/okada92.hpp $(CYCLE_HEADERS) $(CYCLE_STAMP) \
+                    $(CYCLE_SHARED_HEADERS) $(MFEM_LIB_FILE) $(CONFIG_MK)
+	@mkdir -p $(@D)
+	$(MFEM_CXX) $(CYCLE_CXXFLAGS) -c $< -o $@
+
+seas_test_bp5_okada_static: $(CYCLE_OKADA_OBJ) $(CYCLE_LINK_OBJS)
+	$(MFEM_CXX) $(MFEM_LINK_FLAGS) -o $@ $(CYCLE_OKADA_OBJ) $(CYCLE_LINK_OBJS) \
+	    $(CYCLE_LIBS)
+	$(SEAS_POST_LINK_DEDUP_RPATH)
+
 cycle-all: seas_fd_cycle_driver seas_test_cycle_params_parity seas_test_cycle_p2 \
            seas_test_cycle_p3 seas_test_cycle_p4 seas_test_cycle_absorbing \
            seas_test_cycle_bench test-cycle-api-pin cycle-owned-check
@@ -301,7 +318,8 @@ cycle-clean:
 	      $(CYCLE_P3_OBJ) $(CYCLE_P4_OBJ) $(CYCLE_ABS_OBJ) $(CYCLE_BENCH_OBJ) \
 	      seas_fd_cycle_driver seas_test_cycle_api_pin seas_test_cycle_params_parity \
 	      seas_test_cycle_p2 seas_test_cycle_p3 seas_test_cycle_p4 seas_test_cycle_absorbing \
-	      seas_test_cycle_bench $(CYCLE_STAMP)
+	      seas_test_cycle_bench $(CYCLE_STAMP) \
+	      $(CYCLE_OKADA_OBJ) seas_test_bp5_okada_static
 
 .PHONY: cycle-all cycle-clean cycle-owned-check test-cycle-api-pin \
         test-cycle-params-parity test-cycle-p2 test-cycle-p3 test-cycle-p4 \
