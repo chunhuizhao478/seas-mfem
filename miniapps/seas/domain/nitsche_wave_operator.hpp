@@ -1015,6 +1015,11 @@ public:
    /// team_batch as NitscheSipgOperator::SetLayout.  Call before the first
    /// step; the operator is built (collectively) on first use and refuses a
    /// mesh, order or material its kernels do not cover.
+   /// Wave plan rev7, phase K3 (default off): the matrix-free team layout
+   /// may take blocks over 48 KB of shared memory
+   /// (NitscheSipgOperator::SetSharedMemoryOptIn).  Call before the first
+   /// step.
+   void SetMatrixFreeSharedOptIn(bool on) { mf_shared_optin_ = on; mf_.reset(); }
    void SetMatrixFree(bool on, NitscheSipgOperator::Layout layout = NitscheSipgOperator::kAuto,
                       int team_batch = 2)
    {
@@ -1154,6 +1159,10 @@ public:
    /// Bytes of the matrix-free operator's data summed over the ranks (0 when
    /// not in use).
    long long MatrixFreeBytes() const { return mf_bytes_; }
+   /// Elements per block of the matrix-free team layout (where that layout
+   /// runs: on a device with layout auto, or as asked); 0 before the
+   /// operator is built or when no batch fits.
+   int MatrixFreeTeamBatch() const { return mf_ ? mf_->TeamBatchInUse(static_cast<bool>(kv_)) : 0; }
    /// GPU dynamic-rupture plan D0: time the parts of each step into
    /// @a timers (StageTimers::Dyn*; null = no timing).  The timers only
    /// read clocks, so the results are the same bits with and without them.
@@ -1715,13 +1724,14 @@ private:
                   elast_->GetFESpace(), sample_->LambdaGF(), sample_->MuGF(),
                   kv_ ? kv_lam_gf_.get() : nullptr, kv_ ? kv_mu_gf_.get() : nullptr, dmark,
                   config_.penalty_factor);
+         mf_->SetSharedMemoryOptIn(mf_shared_optin_);
          MFEM_VERIFY(mf_layout_ != NitscheSipgOperator::kTeam
                      || mf_->TeamBatchFits(mf_batch_, static_cast<bool>(kv_)),
                      "NitscheWaveOperator: the matrix-free team layout with " << mf_batch_
                      << " elements per block does not fit in a block's shared memory at p = "
                      << order_ << (kv_ ? " with Kelvin-Voigt" : "") << " ("
                      << mf_->TeamBatchBytes(mf_batch_, static_cast<bool>(kv_))
-                     << " bytes, 48 KB max); use a smaller batch");
+                     << " bytes, " << mf_->SharedMemoryLimit() << " max); use a smaller batch");
          mf_->SetLayout(mf_layout_, mf_batch_);
          mf_->SetStageTimers(timers_);
          long long b = mf_->Bytes();
@@ -2537,6 +2547,7 @@ private:
    bool mf_enabled_ = false;
    NitscheSipgOperator::Layout mf_layout_ = NitscheSipgOperator::kAuto;
    int mf_batch_ = 2;
+   bool mf_shared_optin_ = false;
    mutable std::unique_ptr<NitscheSipgOperator> mf_;   ///< built on first use
    mutable long long mf_bytes_ = 0;
    // the device step (plan D2; UseDeviceStep_)

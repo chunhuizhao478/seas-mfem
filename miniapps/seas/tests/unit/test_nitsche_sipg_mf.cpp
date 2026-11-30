@@ -86,6 +86,10 @@
 //       [--hetero 0.2] [--dirichlet 105] [--reps 20] [--dense] [--no-check]
 //       [--fault-attr 103] [--natural 101] [--absorbing 105] [--tol 1e-13]
 //       [--layout element|team|both] [--batch 4[,1,2,8]] [--mtol 1e-14]
+//       [--shared-optin]
+// --shared-optin (wave plan rev7, K3): team blocks over 48 KB are checked
+// too (NitscheSipgOperator::SetSharedMemoryOptIn: dynamic shared memory on
+// cuda up to the device's opt-in limit), instead of skipped.
 // Exit status 0 when every check passes.
 
 #include "mfem.hpp"
@@ -267,6 +271,7 @@ int main(int argc, char *argv[])
    const real_t rfac = std::atof(ArgStr(argc, argv, "--rfac", "10").c_str());
    const int cart = std::atoi(ArgStr(argc, argv, "--cart", "0").c_str());
    const bool mfem_ref = ArgFlag(argc, argv, "--mfem-ref");
+   const bool shared_optin = ArgFlag(argc, argv, "--shared-optin");
    const int reps = std::atoi(ArgStr(argc, argv, "--reps", "0").c_str());
    const bool check = !ArgFlag(argc, argv, "--no-check");
    const bool dense = ArgFlag(argc, argv, "--dense");
@@ -377,6 +382,15 @@ int main(int argc, char *argv[])
    double t0 = MPI_Wtime();
    NitscheSipgOperator mf(*pfes, lam, mu, &kv_lam, &kv_mu, dmark, cfg.penalty_factor);
    const double t_setup = MPI_Wtime() - t0;
+   if (shared_optin)
+   {
+      mf.SetSharedMemoryOptIn(true);
+      if (g_rank == 0)
+      {
+         std::cout << "shared-memory opt-in: a team block may take " << mf.SharedMemoryLimit()
+                   << " bytes" << std::endl;
+      }
+   }
    long long counts[5] = {mf.NumInteriorSides(), mf.NumSharedSides(), mf.NumDirichletSides(),
                           mf.Bytes(), pm.GetNE()};
    MPI_Allreduce(MPI_IN_PLACE, counts, 5, MPI_LONG_LONG, MPI_SUM, MPI_COMM_WORLD);
@@ -478,7 +492,7 @@ int main(int argc, char *argv[])
             if (g_rank == 0)
             {
                std::cout << "  (skipped" << lab << ": the block needs " << mf.TeamBatchBytes(L.batch, false)
-                         << " bytes of shared memory, or more than 1024 threads)" << std::endl;
+                         << " bytes of shared memory, or more threads than a block takes)" << std::endl;
             }
             continue;
          }

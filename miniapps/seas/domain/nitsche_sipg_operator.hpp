@@ -100,6 +100,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 namespace mfem
@@ -343,6 +344,22 @@ template <int P> struct Team
    }
 };
 
+#if defined(MFEM_USE_CUDA) && defined(__CUDACC__)
+/// The team layout's CUDA kernel for a block whose arrays are over the 48 KB
+/// a block gets as static shared memory (wave plan rev7, phase K3): as
+/// mfem's CuKernel2D (general/forall.hpp), with the block's shared memory
+/// dynamic, sized at the launch (NitscheSipgOperator::TeamDyn_).  body(k, s):
+/// element k of the selection, s the block's shared array (TeamDynBody).
+template <typename BODY> __global__ static
+void TeamDynKernel(const int N, BODY body)
+{
+   extern __shared__ real_t sipg_team_shared[];
+   const int k = blockIdx.x * blockDim.z + threadIdx.z;
+   if (k >= N) { return; }
+   body(k, sipg_team_shared);
+}
+#endif
+
 /// One element in the team layout (a team of threads per element, the
 /// shared arrays below per element):
 ///   0  stage u (and v) of e and of its side neighbours (ue: [NM][3][ND],
@@ -491,6 +508,52 @@ MFEM_HOST_DEVICE inline void TeamElement(int e, const KernelData &a, real_t *dy,
       if (GHOST) { dy[c * a.nsc + e * ND + k] += acc; }
       else { dy[c * a.nsc + e * ND + k] = acc; }
    }
+}
+
+/// The team layout's body for a block over 48 KB (TeamDynKernel; host and
+/// debug device: NitscheSipgOperator::TeamDyn_): the arrays of Team_ in one
+/// array, per element PER doubles, ue [NM NV], uh [4 NM NV], sp [NPT][12],
+/// tr [8 NQT][3] in this order.  It does not depend on the batch.
+template <int P, int NM, bool GHOST> struct TeamDynBody
+{
+   static constexpr int NV = Team<P>::NV, NPT = Team<P>::NPT;
+   static constexpr int PER = 5 * NM * NV + NPT * 12 + 8 * Team<P>::NQT * 3;
+   const int *sel;
+   KernelData a;
+   real_t *dy;
+   MFEM_HOST_DEVICE void operator()(int i, real_t *s) const
+   {
+      real_t *b = s + MFEM_THREAD_ID(z) * PER;
+      TeamElement<P, NM, GHOST>(sel ? sel[i] : i, a, dy, b, b + NM * NV,
+                                reinterpret_cast<real_t (*)[12]>(b + 5 * NM * NV),
+                                reinterpret_cast<real_t (*)[3]>(b + 5 * NM * NV + NPT * 12));
+   }
+};
+
+/// The threads a block of TeamDynKernel with this body may have.  On the
+/// CUDA device (cuda true) it is what the device reports for the compiled
+/// kernel (cudaFuncGetAttributes, maxThreadsPerBlock), which counts the
+/// kernel's registers against the registers of a block: a block within the
+/// 1024 threads and the shared-memory limit can still be over those, and
+/// its launch would fail.  At most 1024; 1024 on the host and the debug
+/// device.  Asked once per kernel.
+template <int P, int NM, bool GHOST> inline int TeamDynMaxThreads(bool cuda)
+{
+#if defined(MFEM_USE_CUDA) && defined(__CUDACC__)
+   if (cuda)
+   {
+      static int mt = -1;
+      if (mt < 0)
+      {
+         cudaFuncAttributes fa;
+         MFEM_GPU_CHECK(cudaFuncGetAttributes(&fa, TeamDynKernel<TeamDynBody<P, NM, GHOST>>));
+         mt = fa.maxThreadsPerBlock;
+      }
+      return mt < 1024 ? mt : 1024;
+   }
+#endif
+   MFEM_CONTRACT_VAR(cuda);
+   return 1024;
 }
 
 } // namespace sipg_mf
@@ -827,20 +890,69 @@ public:
    }
    /// Whether the team layout takes team_batch elements per block for K u
    /// (with_kv false) or K u + K_eta v: 8 at p = 2 with Kelvin-Voigt needs
-   /// 49.9 KB of shared memory, over the 48 KB of a CUDA block.
+   /// 49.9 KB of shared memory, over the 48 KB of a CUDA block.  With
+   /// SetSharedMemoryOptIn a block may take up to SharedMemoryLimit(), with
+   /// at most the threads the device takes for that kernel
+   /// (sipg_mf::TeamDynMaxThreads: its registers).
    bool TeamBatchFits(int team_batch, bool with_kv) const
    {
       const int nm = with_kv ? 2 : 1;
       switch (order_)
       {
-         case 1: return sipg_mf::Team<1>::Fits(nm, team_batch);
-         case 2: return sipg_mf::Team<2>::Fits(nm, team_batch);
-         case 3: return sipg_mf::Team<3>::Fits(nm, team_batch);
-         case 4: return sipg_mf::Team<4>::Fits(nm, team_batch);
-         case 5: return sipg_mf::Team<5>::Fits(nm, team_batch);
-         default: return sipg_mf::Team<6>::Fits(nm, team_batch);
+         case 1: return TeamFits_<1>(nm, team_batch);
+         case 2: return TeamFits_<2>(nm, team_batch);
+         case 3: return TeamFits_<3>(nm, team_batch);
+         case 4: return TeamFits_<4>(nm, team_batch);
+         case 5: return TeamFits_<5>(nm, team_batch);
+         default: return TeamFits_<6>(nm, team_batch);
       }
    }
+   /// Wave plan rev7, phase K3 (default off): let a block of the team layout
+   /// take more than the 48 KB of static shared memory.  On the CUDA device
+   /// the limit becomes the device's opt-in limit
+   /// (cudaDevAttrMaxSharedMemoryPerBlockOptin; 232,448 bytes on a GB200,
+   /// Horizon job 112334) and such a block is launched with dynamic shared
+   /// memory (TeamDyn_); on the host and the debug device, where a block is
+   /// one element's arrays on the heap, there is no limit.  Blocks of 48 KB
+   /// or less run as before.  Other device backends are refused when a
+   /// block over 48 KB is asked for.  Call after the device is configured.
+   void SetSharedMemoryOptIn(bool on)
+   {
+      shared_optin_ = on;
+      shared_limit_ = 48 * 1024;
+      if (!on) { return; }
+      shared_limit_ = std::numeric_limits<long>::max();
+#if defined(MFEM_USE_CUDA) && defined(__CUDACC__)
+      if (Device::Allows(Backend::CUDA))
+      {
+         int dev = 0, lim = 0;
+         MFEM_GPU_CHECK(cudaGetDevice(&dev));
+         MFEM_GPU_CHECK(cudaDeviceGetAttribute(&lim, cudaDevAttrMaxSharedMemoryPerBlockOptin, dev));
+         shared_limit_ = lim;
+      }
+#endif
+   }
+   bool SharedMemoryOptIn() const { return shared_optin_; }
+   /// The threads a block over 48 KB may have at this order (K u, or with
+   /// Kelvin-Voigt): the smaller of the two kernels (with and without the
+   /// shared-face ghost copies).
+   template <int P> int TeamDynThreads_(int nm) const
+   {
+      const bool cuda = Device::Allows(Backend::CUDA);
+      const int a = nm == 2 ? sipg_mf::TeamDynMaxThreads<P, 2, false>(cuda)
+                    : sipg_mf::TeamDynMaxThreads<P, 1, false>(cuda);
+      const int b = nm == 2 ? sipg_mf::TeamDynMaxThreads<P, 2, true>(cuda)
+                    : sipg_mf::TeamDynMaxThreads<P, 1, true>(cuda);
+      return a < b ? a : b;
+   }
+   template <int P> bool TeamFits_(int nm, int team_batch) const
+   {
+      if (sipg_mf::Team<P>::Fits(nm, team_batch)) { return true; }
+      return shared_optin_ && sipg_mf::Team<P>::Bytes(nm, team_batch) <= shared_limit_
+             && sipg_mf::Team<P>::TX * team_batch <= TeamDynThreads_<P>(nm);
+   }
+   /// Bytes of shared memory a block of the team layout may take.
+   long SharedMemoryLimit() const { return shared_limit_; }
    /// The elements per block the team layout runs with: with kTeam the batch
    /// of SetLayout as given (a block that does not fit stops the product);
    /// with kAuto the largest of 8, 4, 2, 1 that is not above that batch and
@@ -1145,8 +1257,10 @@ public:
          default:
             MFEM_ABORT("NitscheSipgOperator: at p = " << P << (NM == 2 ? " with Kelvin-Voigt" : "")
                        << " one element of the team layout needs "
-                       << sipg_mf::Team<P>::Bytes(NM, 1) << " bytes of shared memory "
-                       "(48 KB max per block); use the element layout");
+                       << sipg_mf::Team<P>::Bytes(NM, 1) << " bytes of shared memory ("
+                       << shared_limit_ << " max per block"
+                       << (shared_optin_ ? "" : "; SetSharedMemoryOptIn raises it on a CUDA device")
+                       << "); use the element layout");
       }
    }
 
@@ -1162,11 +1276,23 @@ public:
       }
       else
       {
+         // over 48 KB: with the opt-in, dynamic shared memory (not
+         // instantiated for a block of more than 1024 threads)
+         if constexpr (sipg_mf::Team<P>::TX * BZ <= 1024)
+         {
+            if (shared_optin_ && sipg_mf::Team<P>::Bytes(NM, BZ) <= shared_limit_
+                && sipg_mf::Team<P>::TX * BZ <= TeamDynThreads_<P>(NM))
+            {
+               TeamDyn_<P, NM, BZ, GHOST>(use_dev, n, sel, kd, dy);
+               return;
+            }
+         }
          MFEM_ABORT("NitscheSipgOperator: team batch " << BZ << " at p = " << P
                     << (NM == 2 ? " with Kelvin-Voigt" : "") << " needs "
                     << sipg_mf::Team<P>::Bytes(NM, BZ) << " bytes of shared memory and "
-                    << sipg_mf::Team<P>::TX * BZ << " threads per block (48 KB and 1024 max); "
-                    "use a smaller batch");
+                    << sipg_mf::Team<P>::TX * BZ << " threads per block (" << shared_limit_
+                    << " bytes max; 1024 threads max, " << (shared_optin_ ? TeamDynThreads_<P>(NM) : 1024)
+                    << " for a block over 48 KB); use a smaller batch");
       }
    }
 
@@ -1189,6 +1315,49 @@ public:
       }, TX, 1, BZ);
    }
 
+   /// The team layout for a block over 48 KB (SetSharedMemoryOptIn), body
+   /// sipg_mf::TeamDynBody.  CUDA: TeamDynKernel with Team<P>::Bytes(NM, BZ)
+   /// of dynamic shared memory (the function attribute, set once per
+   /// kernel to the device's opt-in limit, raises the kernel's limit above
+   /// 48 KB).  Host and debug device: one element after another, the array
+   /// on the heap.
+   template <int P, int NM, int BZ, bool GHOST>
+   void TeamDyn_(bool use_dev, int n, const int *sel, const sipg_mf::KernelData &kd,
+                 real_t *dy) const
+   {
+      using namespace sipg_mf;
+      typedef TeamDynBody<P, NM, GHOST> Body;
+      static_assert(long(sizeof(real_t)) * BZ * Body::PER == Team<P>::Bytes(NM, BZ),
+                    "TeamDyn_: block size");
+      const Body body{sel, kd, dy};
+      if (n == 0) { return; }
+#if defined(MFEM_USE_CUDA) && defined(__CUDACC__)
+      if (use_dev && Device::Allows(Backend::CUDA))
+      {
+         static bool raised = false;   // per (P, NM, BZ, GHOST): once per batch of a kernel
+         if (!raised)
+         {
+            MFEM_GPU_CHECK(cudaFuncSetAttribute(TeamDynKernel<Body>,
+                                                cudaFuncAttributeMaxDynamicSharedMemorySize,
+                                                static_cast<int>(shared_limit_)));
+            raised = true;
+         }
+         const int bytes = static_cast<int>(Team<P>::Bytes(NM, BZ));
+         const int GRID = (n + BZ - 1) / BZ;
+         const dim3 BLCK(Team<P>::TX, 1, BZ);
+         TeamDynKernel<Body><<<GRID, BLCK, bytes>>>(n, body);
+         MFEM_GPU_CHECK(cudaGetLastError());
+         return;
+      }
+#endif
+      // any other GPU backend (RAJA, OCCA, CEED on CUDA; HIP) has no launch here
+      MFEM_VERIFY(!use_dev || !Device::Allows(Backend::CUDA_MASK | Backend::HIP_MASK),
+                  "NitscheSipgOperator: a team block over 48 KB (SetSharedMemoryOptIn) runs on "
+                  "the CUDA backend, the debug device and the host only");
+      std::vector<real_t> s(Body::PER);
+      for (int i = 0; i < n; i++) { body(i, s.data()); }
+   }
+
 private:
    ParFiniteElementSpace &fes_;
    real_t eps_ = -1.0;
@@ -1208,6 +1377,8 @@ private:
    StageTimers *timers_ = nullptr;
    Layout layout_ = kAuto;
    int team_batch_ = 2;
+   bool shared_optin_ = false;        ///< SetSharedMemoryOptIn
+   long shared_limit_ = 48 * 1024;    ///< bytes of shared memory per block
 };
 
 #endif // MFEM_USE_MPI

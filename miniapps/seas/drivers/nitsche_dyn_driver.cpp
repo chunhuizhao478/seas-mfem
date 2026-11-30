@@ -63,8 +63,7 @@
 //                      fused sweep or the CSR products (default 0).  With 1
 //                      K and K_eta are never assembled, and the energy
 //                      monitor uses the same product.  Tetrahedra of order 1
-//                      to 6 in the operator (this driver's step table stops
-//                      at p = 4); the operator refuses anything else.  At
+//                      to 6; the operator refuses anything else.  At
 //                      p >= 3 the mass inverse is then the reference one
 //                      (NitscheMass header).
 //   --mf-layout L      its kernel layout: auto (default: on a device the
@@ -73,6 +72,13 @@
 //                      host the element layout), element, team1, team2,
 //                      team4 or team8 (a team of threads per element, 1, 2,
 //                      4 or 8 elements per block).
+//   --mf-shared-optin 1  (wave plan rev7, K3; default 0) let a team block
+//                      take more than 48 KB of shared memory: on --device
+//                      cuda up to the device's opt-in limit, with dynamic
+//                      shared memory.  It is what gives p = 6 with
+//                      Kelvin-Voigt a team layout (51,264 bytes for one
+//                      element); with it the auto layout may also pick a
+//                      larger batch at other orders.
 //   With a device (cuda, or debug to check it on the CPU), --matrix-free 1
 //   also runs the rest of the step there: the slip loads, the dashpot and the
 //   mass inverse (the device step, NitscheWaveOperator).  The fault stays on
@@ -1011,7 +1017,7 @@ int main(int argc, char *argv[])
                       " [--stage-timers n] [--max-steps n]"
                       " [--perturb-initial-state seed] [--device cpu|cuda|debug]"
                       " [--device-id n] [--matrix-free 0|1] [--device-fault 0|1]"
-                      " [--mf-layout auto|element|team1|team2|team4|team8]"
+                      " [--mf-layout auto|element|team1|team2|team4|team8] [--mf-shared-optin 0|1]"
                       " [--lts-report 0|1]"
                       " [--lts-report-cap n] [--lts-report-ranks a,b,...]"
                       " [--lts off|rate2] [--lts-cap n] [--lts-fault-buffer n]"
@@ -1083,6 +1089,10 @@ int main(int argc, char *argv[])
    const int device_fault = ArgInt(argc, argv, "--device-fault", 0);
    MFEM_VERIFY(device_fault == 0 || device_fault == 1, "--device-fault " << device_fault
                << ": expected 0 or 1");
+   const int mf_shared_optin = ArgInt(argc, argv, "--mf-shared-optin", 0);
+   MFEM_VERIFY(mf_shared_optin == 0 || mf_shared_optin == 1, "--mf-shared-optin "
+               << mf_shared_optin << ": expected 0 or 1");
+   MFEM_VERIFY(!mf_shared_optin || matrix_free == 1, "--mf-shared-optin 1 needs --matrix-free 1");
    NitscheSipgOperator::Layout mf_layout = NitscheSipgOperator::kAuto;
    int mf_batch = 2;
    if (mf_layout_s == "element") { mf_layout = NitscheSipgOperator::kElement; }
@@ -2323,10 +2333,12 @@ int main(int argc, char *argv[])
    }
    // --matrix-free 1 (plan D2): set before anything takes a product (the
    // energy monitor's first record), so K and K_eta are never assembled
+   op.SetMatrixFreeSharedOptIn(mf_shared_optin != 0);
    op.SetMatrixFree(matrix_free != 0, mf_layout, mf_batch);
    if (matrix_free && g_rank == 0)
    {
       std::cout << "  matrix-free K u + K_eta v (NitscheSipgOperator), layout " << mf_layout_s
+                << (mf_shared_optin ? ", team blocks over 48 KB allowed" : "")
                 << "; K and K_eta are not assembled\n";
    }
    // --device-fault 1 (plan D3): the fault step runs inside the device step
@@ -3398,7 +3410,9 @@ int main(int argc, char *argv[])
          if (op.MatrixFreeActive())
          {
             std::cout << " (" << op.MatrixFreeBytes() / 1e6 << " MB over all ranks, layout "
-                      << mf_layout_s << ")";
+                      << mf_layout_s;
+            if (mf_shared_optin) { std::cout << ", team batch " << op.MatrixFreeTeamBatch(); }
+            std::cout << ")";
          }
          std::cout << ", device step " << (op.DeviceStepActive() ? "on" : "off");
          if (op.DeviceFaultActive())
