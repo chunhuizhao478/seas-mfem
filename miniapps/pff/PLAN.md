@@ -204,7 +204,24 @@ GH200). The CPU result is the reference of each GPU gate.
    tets): 2 h 37 min, 73,860 steps, 0.126 s/step; crack 4.917 J, d ≥ 0.5
    extent 11.01 mm, energy_error 0.016 %. Large meshes are partitioned once
    (`pff_partition`, `pff_driver -pm`). The MOOSE run of the same case takes
-   days on 16 nodes (owned by the 3D SPE thread). cmame 3D and GPU: open.
+   days on 16 nodes (owned by the 3D SPE thread).
+   Status (2026-11-30): CPU part closed (Andy, 2026-11-30); GPU (G1-G5) open.
+   Hydromech fast path for P1 simplices (de52ca2: precomputed gradients,
+   fixed-sparsity assembly, frozen matrix in the static solve), results equal
+   to round-off: 2D hydromech 0.104 -> 0.038 s/step, 3D smoke 0.31 -> 0.106
+   s/step, static undrained start 8 min -> 43 s. cmame 3D em_5J, 5 pulses
+   (Vista 1179796, commit 8ec5e71, 4 gg nodes, 576 ranks, 16.0 M tets meshed
+   with gmsh 4.15.0 on the Mac, Vista's gmsh has no OpenCASCADE): 1 h 32 min,
+   12,490 steps, 0.385 s/step; d >= 0.5 extent 3.07/3.84/4.14/4.38/4.52 mm at
+   pulses 1-5, crack energy 0.0311 -> 0.0465 J, energy_error 0.41 % of W_ext
+   (small; not expected to be exactly zero, Andy 2026-11-30). No MOOSE run of
+   em_5J is reachable; M-C4b (smoke cylinder, Mac, 1.5 us) matches pff within
+   ~1 % in global energies, d >= 0.5 front 2.008 mm in both.
+   Timing (table: /mnt/project-files/pff_c5/c5_timing_table.csv): spe_hftc cube
+   η 0.45, 20 pulses, same mesh and cluster: MOOSE 16 nodes, 72.8 h of
+   successful segments = 1,165 node-h (1,825 node-h with the hung segments);
+   pff 4 nodes, 2.6 h = 10.5 node-h, about 111x fewer node-hours. Pairs on
+   different hardware (2D, Mac or cloud) give 40-100x in core-hours.
 7. **Optional**: AMR, Weibull/Gaussian Gc fields, the other permeability and
    porosity variants.
 
