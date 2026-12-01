@@ -507,6 +507,14 @@ public:
    }
    void ResetFloorCount() { fault_->ResetFloorStats(); }
    PBP5SEASOp &Operator() { return *op_; }
+   /// Time the parts of every QD stage with @a timers (plan Q1.4d, gate
+   /// V-Q5t; nullptr: no timing).  Call after Setup().  Measures only.
+   void SetStageTimers(StageTimers *timers)
+   {
+      MFEM_VERIFY(op_, "QDPhase::SetStageTimers: call Setup() first");
+      dom_->SetStageTimers(timers);
+      op_->SetStageTimers(timers);
+   }
    /// The global max |V| of the last evaluation.  Option I: over the closed
    /// DOFs (an open DOF slides at -tau / eta, which is not a rupture: as in
    /// the DP5 contact path, open DOFs stay out of max V and so out of the
@@ -2100,6 +2108,10 @@ private:
          return true;
       }
       QDTimer tm("QDMonitor");
+      // Plan Q1.4d (V-Q5c): the monitor writes rows from the host by design;
+      // in an Nsight Systems trace its copies are counted as output
+      // (jobs/vista/g4_trace_check.py).  No effect without a profiler.
+      NvtxRange nvtx_monitor("seas:monitor_output");
       if (monitor_ && !monitor_(step, t))
       {
          stopped_ = true;

@@ -104,6 +104,7 @@
 #include "../cycle/fd_cycle_output.hpp"
 #include "../cycle/checkpoint.hpp"
 #include "../cycle/qd_phase.hpp"
+#include "../cycle/qd_stage_timers.hpp"
 #include "../cycle/regime_controller.hpp"
 #include "../cycle/state_bridge.hpp"
 #include "../cycle/dyn_phase.hpp"
@@ -1129,6 +1130,7 @@ int main(int argc, char *argv[])
    const char *green_hcache = "";
    bool rank_costs = false;
    bool early_sync = false;
+   bool stage_timers_on = false;
    const char *device_str = "cpu";
    const char *hypre_str = "device";
    int device_id = -1;
@@ -1177,6 +1179,9 @@ int main(int argc, char *argv[])
                   "of a dynamic step and reduce the fault record at its end, so the ranks "
                   "do not wait for each other in between (same results bit for bit; "
                   "NitscheWaveOperator::SetEarlySync).");
+   args.AddOption(&stage_timers_on, "-st", "--stage-timers", "-no-st", "--no-stage-timers",
+                  "Time the four parts of every QD stage (right-hand side, solve, traction, "
+                  "friction) and print the table after each QD phase.  Measures only.");
    args.AddOption(&device_str, "-dev", "--device",
                   "mfem device for the dynamic regime's step: cpu (default), cuda, or debug "
                   "(the device code on the CPU).  Other than cpu needs [cycle].device_step "
@@ -1463,6 +1468,17 @@ int main(int argc, char *argv[])
          }
       }
       qd.Setup(par, pre);
+      // Plan Q1.4d (V-Q5t): the stage-time table.  On a GPU every start and
+      // stop waits for the device, so a kernel is charged to its own part.
+      seas::StageTimers stage_timers;
+      if (stage_timers_on)
+      {
+         if (Device::Allows(Backend::DEVICE_MASK))
+         {
+            stage_timers.SetDeviceSync([]() { MFEM_DEVICE_SYNC; });
+         }
+         qd.SetStageTimers(&stage_timers);
+      }
 
       // psi0 of the kernel against BuildPrestress's (a check value).
       {
@@ -1892,7 +1908,18 @@ int main(int argc, char *argv[])
          }
          to_dynamic = false;
          qd_ran = true;
-         qd.Run(t, dt, cfg.t_final, max_steps, monitor);
+         {
+            // The whole QD time loop as one NVTX range: the trace check
+            // (jobs/vista/g4_trace_check.py) needs it to place the copies made
+            // between stages.  No effect without a profiler.
+            seas::NvtxRange ts_range("seas:ts_solve");
+            qd.Run(t, dt, cfg.t_final, max_steps, monitor);
+         }
+         if (stage_timers_on)
+         {
+            cycle::PrintQDStageTimes(stage_timers, "all QD stages up to step "
+                                     + std::to_string(qd.StepNumber()), mpi.GetComm());
+         }
          if (diverged) { rc = 3; break; }
          if (wall_stop) { rc = 8; break; }
          if (!to_dynamic) { qd_done = true; break; }   // t_final or --max-steps
