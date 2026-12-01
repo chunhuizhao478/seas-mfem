@@ -25,6 +25,10 @@
 //                                                       ComputeMaxDt)
 //        mpirun -np N ./seas_test_nitsche_p3 --cfl-mf [pmax] [--big]
 //                                            [--bisect pb] [--pmin p0]
+//        mpirun -np N ./seas_test_nitsche_p3 --bench-mf step|periodic ...
+//                                                       (K4: the order
+//                                                       benchmark; options
+//                                                       at "K4:" in main)
 //        mpirun -np N ./seas_test_nitsche_p3 --waves-mf [p0 [p1]]
 //                                                       (K2: plane-wave
 //                                                       convergence, matrix-
@@ -43,8 +47,11 @@
 #include "../../domain/nitsche_wave_operator.hpp"
 #include "../../solver/nitsche_cfl.hpp"
 #include "../../config/tpv102_params.hpp"
+#include "../../common/seas_device.hpp"
+#include "../../common/stage_timers.hpp"
 
 #include <chrono>
+#include <sys/resource.h>
 #include <functional>
 #include <cmath>
 #include <cstring>
@@ -924,6 +931,217 @@ static void TestPlaneWaveConvergenceMF(int p, real_t C_use, bool pwave)
    TEST_ASSERT(r2 > p + 0.5, "plane-wave L2 order on the finest pair > p + 0.5");
 }
 
+// ------------------------------------------------- K4: the order benchmark
+// Wave plan rev7, section 5.7 and phase K4.  Two parts, both with the
+// matrix-free operator on hexes cut into 24 tets each and the step
+// dt = cfl C(p) h_min / (p^2 c_p) with the driver's C(p) (a copy of kCeig
+// in drivers/nitsche_dyn_driver.cpp):
+//   BenchStepMF   what a step costs: a box of 2n x 2n x n hexes (96 n^3
+//                 tets), absorbing faces all round (no Dirichlet
+//                 face: the device step has no Dirichlet loading), a plane S
+//                 wave as initial field, on the configured device.  Prints
+//                 the set-up times, the seconds per step and per element
+//                 step, their split and the memory.
+//   BenchPeriodicMF  what a step buys: the error of a plane S wave after a
+//                 number of periods against the nodes per wavelength, at
+//                 each given fraction of C(p) (the time error of the
+//                 second-order step is part of what a run at that step
+//                 gets).  Host only.
+static const real_t kCtable[7] = {0.0, 0.113, 0.212, 0.282, 0.332, 0.367, 0.396};
+
+static std::vector<real_t> ParseList(const std::string &s)
+{
+   std::vector<real_t> v;
+   size_t a = 0;
+   while (a < s.size())
+   {
+      size_t b = s.find(',', a);
+      if (b == std::string::npos) { b = s.size(); }
+      v.push_back(std::atof(s.substr(a, b - a).c_str()));
+      a = b + 1;
+   }
+   return v;
+}
+
+static void BenchStepMF(int p, int n, int steps, real_t cfl, bool optin)
+{
+   MPI_Comm comm = MPI_COMM_WORLD;
+   const int nranks = Mpi::WorldSize();
+   std::unique_ptr<Mesh> sm(BoxMeshExt(2 * n, 2 * n, n, 2 * kL, 2 * kL, kL, NAN));
+   const long long ne = sm->GetNE();
+   ParMesh pm(comm, *sm);
+   sm.reset();
+   BoundaryConfig bc;
+   bc.fault_attr = 3;            // absent from the mesh
+   bc.absorbing_attrs = {5};
+   double t0 = Now();
+   NitscheWaveOperator op(pm, p, TPV102Material(), bc);
+   op.SetMatrixFreeSharedOptIn(optin);
+   op.SetMatrixFree(true);
+   StageTimers tm;
+   if (Device::IsEnabled()) { tm.SetDeviceSync([]() { MFEM_DEVICE_SYNC; }); }
+   op.SetStageTimers(&tm);
+   double t_ctor = Now() - t0;
+
+   // a plane S wave of 8 hex cells per wavelength as the field to carry
+   const PlaneWave w = MakePlaneWave(false, 8.0 * kL / n);
+   auto &fes = op.Elasticity().GetFESpace();
+   const long long ndof = fes.GlobalTrueVSize();
+   t0 = Now();
+   ParGridFunction gu(&fes), gv(&fes);
+   VectorFunctionCoefficient cu(3, [w](const Vector &x, Vector &u) { w.U(x, 0.0, u); });
+   VectorFunctionCoefficient cv(3, [w](const Vector &x, Vector &v) { w.V(x, 0.0, v); });
+   gu.ProjectCoefficient(cu);
+   gv.ProjectCoefficient(cv);
+   Vector U(gu), V(gv);
+   const real_t n0 = Norm(U, comm);
+   double t_proj = Now() - t0;
+
+   t0 = Now();
+   const real_t dt = cfl * kCtable[p] * ComputeMaxDt(op.Sample(), pm, p, 1.0);
+   op.SetTime(0.0);
+   op.SetTimeStep(dt);
+   CentralDifferenceSolver ode;
+   ode.Init(op);
+   real_t t = 0.0, dts = dt;
+   ode.Step(U, V, t, dts);
+   if (Device::IsEnabled()) { MFEM_DEVICE_SYNC; }
+   double t_first = Now() - t0;
+   MPI_Allreduce(MPI_IN_PLACE, &t_ctor, 1, MPI_DOUBLE, MPI_MAX, comm);
+   MPI_Allreduce(MPI_IN_PLACE, &t_proj, 1, MPI_DOUBLE, MPI_MAX, comm);
+   MPI_Allreduce(MPI_IN_PLACE, &t_first, 1, MPI_DOUBLE, MPI_MAX, comm);
+
+   tm.ResetStageParts();
+   MPI_Barrier(comm);
+   t0 = Now();
+   for (int s = 0; s < steps; s++)
+   {
+      dts = dt;
+      tm.Start(StageTimers::DynStep);
+      ode.Step(U, V, t, dts);
+      tm.Stop(StageTimers::DynStep);
+   }
+   if (Device::IsEnabled()) { MFEM_DEVICE_SYNC; }
+   double t_loop = Now() - t0;
+   MPI_Allreduce(MPI_IN_PLACE, &t_loop, 1, MPI_DOUBLE, MPI_MAX, comm);
+   U.HostRead();
+   const real_t n1 = Norm(U, comm);
+
+   // split of the loop, the largest over the ranks
+   const int parts[4] = {StageTimers::DynStiffness, StageTimers::DynDamping,
+                         StageTimers::DynMassInverse, StageTimers::DynAcceleration};
+   double sec[4];
+   for (int i = 0; i < 4; i++) { sec[i] = tm.Seconds(parts[i]); }
+   MPI_Allreduce(MPI_IN_PLACE, sec, 4, MPI_DOUBLE, MPI_MAX, comm);
+   // host memory: the peak resident set, summed over the ranks
+   struct rusage ru;
+   getrusage(RUSAGE_SELF, &ru);
+   double rss = ru.ru_maxrss / 1024.0;   // MiB (Linux: ru_maxrss in KiB)
+   MPI_Allreduce(MPI_IN_PLACE, &rss, 1, MPI_DOUBLE, MPI_SUM, comm);
+   long long bytes[3] = {op.MatrixFreeBytes(), op.DenseBlockBytes(), 0};
+#if defined(MFEM_USE_CUDA) && defined(__CUDACC__)
+   if (Device::Allows(Backend::CUDA))
+   {
+      size_t fr = 0, tot = 0;
+      MFEM_GPU_CHECK(cudaMemGetInfo(&fr, &tot));
+      bytes[2] = static_cast<long long>(tot - fr);   // in use on this rank's GPU, any process
+   }
+#endif
+   MPI_Allreduce(MPI_IN_PLACE, &bytes[2], 1, MPI_LONG_LONG, MPI_SUM, comm);
+   const double per_step = t_loop / steps;
+   if (g_rank == 0)
+   {
+      std::cout << std::setprecision(6)
+                << "BENCH step p " << p << " ranks " << nranks << " elements " << ne << " dofs " << ndof
+                << " dt " << dt << " steps " << steps
+                << "\n  set-up: operator object " << t_ctor << " s, projection " << t_proj
+                << " s, first step (builds the matrix-free operator and the mass inverse) " << t_first
+                << " s\n  step: " << per_step << " s; per element step " << per_step / ne
+                << " s; per element step and rank " << per_step * nranks / ne
+                << " s\n  split of a step (largest over ranks): acceleration " << sec[3] / steps
+                << " s, of it stiffness " << sec[0] / steps << " s, damping " << sec[1] / steps
+                << " s, mass inverse " << sec[2] / steps
+                << " s\n  memory: host peak resident " << rss << " MiB over all ranks ("
+                << rss * 1024.0 * 1024.0 / ne << " bytes per element), matrix-free data "
+                << bytes[0] / 1048576.0 << " MiB, dense blocks " << bytes[1] / 1048576.0
+                << " MiB, GPU memory in use at the end " << bytes[2] / 1048576.0 << " MiB ("
+                << double(bytes[2]) / ne << " bytes per element)"
+                << "\n  matrix-free " << (op.MatrixFreeActive() ? "on" : "off") << ", device step "
+                << (op.DeviceStepActive() ? "on" : "off") << ", team batch " << op.MatrixFreeTeamBatch()
+                << ", reference mass inverse " << (op.ReferenceMassInverse() ? "on" : "off")
+                << "; |U| " << n0 << " -> " << n1 << "\n" << std::flush;
+   }
+   TEST_ASSERT(op.MatrixFreeActive() && std::isfinite(n1) && n1 < 2.0 * n0 && n1 > 0.0,
+               "bench step p=" << p << ": matrix-free on, field bounded after " << steps + 1 << " steps");
+   TEST_ASSERT(op.DeviceStepActive() == Device::IsEnabled(),
+               "bench step p=" << p << ": the device step runs when a device is configured");
+}
+
+// What a step buys: a periodic cube of n^3 hexes (24 n^3 tets, side 2 kL,
+// no boundary), a plane S wave along x with m wavelengths in the box.
+// Nothing pins the field, so the phase error of the scheme adds up with the
+// distance travelled (with exact Dirichlet data on a box the walls feed the
+// exact wave back in and the error stops growing: measured, 5 against 20
+// periods).  The relative L2 error after `periods` periods is printed for
+// each m; nodes per wavelength = box side / m / node spacing, the node
+// spacing being (volume / scalar nodes of the discontinuous space)^(1/3).
+static void BenchPeriodicMF(int p, int n, const std::vector<real_t> &waves,
+                            const std::vector<real_t> &cfls, real_t periods)
+{
+   MPI_Comm comm = MPI_COMM_WORLD;
+   const real_t L = 2.0 * kL;
+   Mesh cart = Mesh::MakeCartesian3DWith24TetsPerHex(n, n, n, L, L, L);
+   Vector tx({L, 0.0, 0.0}), ty({0.0, L, 0.0}), tz({0.0, 0.0, L});
+   std::vector<Vector> tr = {tx, ty, tz};
+   // the element length of the step rule from the mesh before it is made
+   // periodic: NitscheElementLength reads vertex coordinates, which are
+   // wrapped in a periodic mesh (the operator takes its geometry from the
+   // element transformations and is not affected)
+   real_t h_min = infinity();
+   for (int e = 0; e < cart.GetNE(); e++) { h_min = std::min(h_min, NitscheElementLength(cart, e)); }
+   const real_t cp = std::sqrt((TPV102Params::lambda + 2.0 * TPV102Params::mu) / TPV102Params::rho);
+   Mesh per = Mesh::MakePeriodic(cart, cart.CreatePeriodicVertexMapping(tr));
+   const long long ne = per.GetNE();
+   ParMesh pm(comm, per);
+   const double nodes = double(ne) * (p + 1) * (p + 2) * (p + 3) / 6.0;
+   const real_t spacing = std::cbrt(L * L * L / nodes);
+   const real_t cs = std::sqrt(TPV102Params::mu / TPV102Params::rho);
+   for (real_t m : waves)
+   {
+      PlaneWave w;
+      w.k[0] = 2.0 * M_PI * m / L; w.k[1] = 0.0; w.k[2] = 0.0;
+      w.d[0] = 0.0; w.d[1] = 1.0; w.d[2] = 0.0;
+      w.omega = cs * w.k[0];
+      w.A = 1.0;
+      ExactFn ue = [w](const Vector &x, real_t t, Vector &u) { w.U(x, t, u); };
+      ExactFn ve = [w](const Vector &x, real_t t, Vector &v) { w.V(x, t, v); };
+      const real_t T = periods * 2.0 * M_PI / w.omega;
+      for (real_t c : cfls)
+      {
+         BoundaryConfig bc;
+         bc.fault_attr = 3;      // absent; the mesh has no boundary
+         NitscheWaveOperator op(pm, p, TPV102Material(), bc);
+         op.SetMatrixFree(true);
+         real_t dt = c * kCtable[p] * h_min / (p * p * cp);
+         const int nsteps = (int) std::ceil(T / dt);
+         dt = T / nsteps;
+         const double t0 = Now();
+         const real_t err = RunExact(op, ue, ve, dt, nsteps);
+         if (g_rank == 0)
+         {
+            std::cout << std::setprecision(6) << "BENCH periodic p " << p << " elements " << ne
+                      << " wavelengths_in_box " << m << " nodes_per_wavelength " << L / m / spacing
+                      << " periods " << periods << " cfl_fraction " << c << " steps " << nsteps
+                      << " rel_L2_error " << err << " per_period " << err / periods << " ("
+                      << std::setprecision(3) << Now() - t0 << " s)\n" << std::flush;
+         }
+         TEST_ASSERT(std::isfinite(err) && op.MatrixFreeActive(),
+                     "bench periodic p=" << p << " " << m << " wavelengths, cfl " << c
+                     << ": finite, matrix-free on");
+      }
+   }
+}
+
 // ---------------------------------------------------------------------- T-18
 struct TwoLayer
 {
@@ -1160,6 +1378,60 @@ int main(int argc, char *argv[])
    const bool t18 = (argc > 1 && std::string(argv[1]) == "--t18");
    const bool cfl_mf = (argc > 1 && std::string(argv[1]) == "--cfl-mf");
    const bool waves_mf = (argc > 1 && std::string(argv[1]) == "--waves-mf");
+   if (argc > 1 && std::string(argv[1]) == "--bench-mf")
+   {
+      // K4: --bench-mf step|periodic [--pmin a] [--pmax b] [--n N] [--cfl list]
+      //     step:  [--steps S] [--device cpu|cuda|debug] [--device-id i] [--shared-optin]
+      //     periodic: [--waves list] [--periods P] (host only)
+      auto arg = [&](const char *key, const char *def)
+      {
+         for (int i = 2; i + 1 < argc; i++) { if (std::string(argv[i]) == key) { return std::string(argv[i + 1]); } }
+         return std::string(def);
+      };
+      bool optin = false;
+      for (int i = 2; i < argc; i++) { if (std::string(argv[i]) == "--shared-optin") { optin = true; } }
+      const std::string mode = argc > 2 ? argv[2] : "";
+      MFEM_VERIFY(mode == "step" || mode == "periodic", "--bench-mf step|periodic");
+      const std::string device_str = mode == "step" ? arg("--device", "cpu") : std::string("cpu");
+      // one order per process for the memory numbers of "step": the peak
+      // resident set is the process's, over every order run before
+      Device device(device_str, SelectDeviceId(device_str, std::atoi(arg("--device-id", "-1").c_str()),
+                                               MPI_COMM_WORLD));
+#if defined(HYPRE_USING_GPU) && (MFEM_HYPRE_VERSION >= 23100)
+      HYPRE_SetMemoryLocation(HYPRE_MEMORY_HOST);
+      HYPRE_SetExecutionPolicy(HYPRE_EXEC_HOST);
+#endif
+      const int pmin = std::max(1, std::atoi(arg("--pmin", "1").c_str()));
+      const int pmax = std::min(6, std::atoi(arg("--pmax", "6").c_str()));
+      const int n = std::atoi(arg("--n", "2").c_str());
+      MFEM_VERIFY(n >= 1, "--n must be at least 1");
+      if (g_rank == 0)
+      {
+         std::cout << "=== K4 order benchmark (" << mode << ") on " << Mpi::WorldSize()
+                   << " rank(s), " << (mode == "step" ? 96LL : 24LL) * n * n * n << " tets ===\n";
+         device.Print();
+      }
+      if (mode == "step")
+      {
+         const int steps = std::atoi(arg("--steps", "20").c_str());
+         const std::vector<real_t> cfl = ParseList(arg("--cfl", "0.5"));
+         MFEM_VERIFY(steps >= 1 && cfl.size() == 1, "--steps >= 1 and one --cfl value");
+         for (int p = pmin; p <= pmax; p++) { BenchStepMF(p, n, steps, cfl[0], optin); }
+      }
+      else
+      {
+         const std::vector<real_t> waves = ParseList(arg("--waves", "1,2,3")),
+                                   cfl = ParseList(arg("--cfl", "0.5"));
+         const real_t periods = std::atof(arg("--periods", "10").c_str());
+         for (int p = pmin; p <= pmax; p++) { BenchPeriodicMF(p, n, waves, cfl, periods); }
+      }
+      if (g_rank == 0)
+      {
+         std::cout << "\n=== Summary: " << num_passed << "/" << num_tests
+                   << " passed, " << num_failed << " failed ===\n";
+      }
+      return (num_failed == 0) ? 0 : 1;
+   }
    if (waves_mf)
    {
       // K2: plane-wave convergence with the matrix-free operator, p = p0..p1
