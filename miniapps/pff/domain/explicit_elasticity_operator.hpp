@@ -24,7 +24,11 @@
 // SolveAcceleration, KineticEnergy, MaxNodalSpeed, ZeroFixed) run as
 // mfem::forall loops on device-resident data (M_, Cb_, the fixed-dof list),
 // so a step moves no state-sized vector between host and device. Assembly
-// stays on the host. The consistent mass Ms_ is a HypreParMatrix: it stays on
+// stays on the host. The consistent mass Ms_ is one HypreParMatrix on the
+// vector space (VectorMassIntegrator: blockdiag of the scalar mass, byNODES), so
+// a product is one SpMV; the PCG of SolveConsistent, its operator and its Jacobi
+// preconditioner are built once and reused (no device allocation per step).
+// Ms_ stays on
 // the device only with a GPU-enabled hypre.
 
 #ifndef MFEM_PFF_EXPLICIT_ELASTICITY_OPERATOR_HPP
@@ -140,29 +144,31 @@ public:
    {
       y.SetSize(x.Size());
       y.UseDevice(true);
-      // inertia M a (consistent or lumped) + h alpha M_L a: the mass damping
-      // always uses the lumped mass (AddMassForce), so its implicit part does too
+      // inertia M a (consistent or lumped) + h alpha M_L a + h C_b a: the mass
+      // damping always uses the lumped mass (AddMassForce), so its implicit part
+      // does too. One kernel after the (optional) SpMV.
       const int D = dim_, NT = nt_;
       const bool cons = (bool)Ms_;
-      if (cons) { ConsistentMassMult(x, y); }
+      if (cons) { Ms_->Mult(x, y); }
       {
          const real_t ha = h * alpha;
          const auto M = M_.Read();
+         const auto C = Cb_.Read();
          const auto X = x.Read();
          auto Y = cons ? y.ReadWrite() : y.Write();
-         mfem::forall(D * NT, [=] MFEM_HOST_DEVICE (int k)
+         mfem::forall(NT, [=] MFEM_HOST_DEVICE (int i)
          {
-            const int i = k % NT;
-            if (cons) { Y[k] += ha * M[i] * X[k]; }
-            else
+            for (int r = 0; r < D; r++)
             {
-               Y[k] = M[i] * X[k];
+               const int k = r * NT + i;
+               if (!cons) { Y[k] = M[i] * X[k]; }
                Y[k] += ha * M[i] * X[k];
+               real_t s = 0.0;
+               for (int c = 0; c < D; c++) { s += C[(r * D + c) * NT + i] * X[c * NT + i]; }
+               Y[k] += h * s;
             }
          });
       }
-      DashpotForce(x, cx_);
-      y.Add(h, cx_);
       CopyFixed(x, y);
    }
 
@@ -219,7 +225,7 @@ public:
       {
          tmp_.SetSize(v.Size());
          tmp_.UseDevice(true);
-         ConsistentMassMult(v, tmp_);
+         Ms_->Mult(v, tmp_);
          return 0.5 * InnerProduct(vfes_.GetComm(), v, tmp_);
       }
       // 1/2 v . (M v), M v formed per true dof on the device
@@ -309,79 +315,61 @@ public:
    // nvcc: a method that hosts an extended __host__ __device__ lambda
    // (mfem::forall) must not be private or protected, so the kernel hosts
    // below are public. Not part of the interface.
-   /// y = blockdiag(Ms_) x, one component at a time through contiguous device
-   /// scratch vectors (no aliases of x and y: the debug device faults on the
-   /// MakeRef aliases once hypre touches them on the host).
-   void ConsistentMassMult(const Vector &x, Vector &y) const
-   {
-      const int NT = nt_;
-      xc_.SetSize(NT); yc_.SetSize(NT);
-      xc_.UseDevice(true); yc_.UseDevice(true);
-      for (int c = 0; c < dim_; c++)
-      {
-         const int off = c * NT;
-         {
-            const auto X = x.Read();
-            auto Xc = xc_.Write();
-            mfem::forall(NT, [=] MFEM_HOST_DEVICE (int i) { Xc[i] = X[off + i]; });
-         }
-         Ms_->Mult(xc_, yc_);
-         {
-            const auto Yc = yc_.Read();
-            auto Y = y.ReadWrite();
-            mfem::forall(NT, [=] MFEM_HOST_DEVICE (int i) { Y[off + i] = Yc[i]; });
-         }
-      }
-   }
-
    /// (M_c + h alpha M_L + h C_b) a = rhs, a = 0 on the fixed dofs; PCG with
    /// the lumped (M + h C_b diag) as Jacobi preconditioner.
    void SolveConsistent(const Vector &rhs, real_t h, real_t alpha, Vector &a) const
    {
       const int n = rhs.Size(), D = dim_;
-      struct Op : public Operator
+      if (!cg_)
       {
-         const ExplicitElasticityOperator &o; real_t h, al;
-         Op(const ExplicitElasticityOperator &o_, real_t h_, real_t al_, int n)
-            : Operator(n), o(o_), h(h_), al(al_) {}
-         void Mult(const Vector &x, Vector &y) const override { o.ApplySystem(h, al, x, y); }
-      } A(*this, h, alpha, n);
-      Vector pdiag(n);
-      pdiag.UseDevice(true);
+         sys_.reset(new SystemOperator(*this, n));
+         pdiag_.SetSize(n);
+         pdiag_.UseDevice(true);
+         pdiag_ = 1.0;
+         // OperatorJacobiSmoother inverts the diagonal in Setup and keeps a
+         // pointer to the essential-dof list (the member no_ess_)
+         jac_.reset(new OperatorJacobiSmoother(pdiag_, no_ess_, 1.0));
+         cg_.reset(new CGSolver(vfes_.GetComm()));
+         cg_->SetOperator(*sys_);
+         cg_->SetPreconditioner(*jac_);
+         cg_->SetRelTol(1e-12);
+         cg_->SetAbsTol(0.0);
+         cg_->SetMaxIter(500);
+         cg_->SetPrintLevel(0);
+         bc_rhs_.SetSize(n);
+         bc_rhs_.UseDevice(true);
+         sys_h_ = sys_al_ = -1.0;
+      }
+      if (h != sys_h_ || alpha != sys_al_)
       {
+         sys_h_ = h;
+         sys_al_ = alpha;
          const int NT = nt_;
          const auto M = M_.Read();
          const auto C = Cb_.Read();
-         auto P = pdiag.Write();
+         auto P = pdiag_.Write();
          mfem::forall(n, [=] MFEM_HOST_DEVICE (int k)
          {
             const int c = k / NT, i = k % NT;
             P[k] = (1.0 + h * alpha) * M[i] + h * C[(c * D + c) * NT + i];
          });
+         ZeroFixed(pdiag_, 1.0);
+         jac_->Setup(pdiag_);
       }
-      ZeroFixed(pdiag, 1.0);
-      // OperatorJacobiSmoother takes the diagonal itself (it inverts it in Setup)
-      // and keeps a pointer to the essential-dof list, so pass a named one
-      const Array<int> no_ess;
-      OperatorJacobiSmoother P(pdiag, no_ess, 1.0);
-      Vector b(rhs);
-      b.UseDevice(true);
-      ZeroFixed(b);
-      CGSolver cg(vfes_.GetComm());
-      cg.SetOperator(A);
-      cg.SetPreconditioner(P);
-      cg.SetRelTol(1e-12);
-      cg.SetAbsTol(0.0);
-      cg.SetMaxIter(500);
-      cg.SetPrintLevel(0);
+      bc_rhs_ = rhs;
+      ZeroFixed(bc_rhs_);
       a.SetSize(n);
       a.UseDevice(true);
       a = 0.0;
-      cg.Mult(b, a);
-      MFEM_VERIFY(cg.GetConverged(), "consistent-mass PCG did not converge (" << cg.GetNumIterations()
-                  << " iterations, |r| = " << cg.GetFinalNorm() << ")");
+      cg_->Mult(bc_rhs_, a);
+      MFEM_VERIFY(cg_->GetConverged(), "consistent-mass PCG did not converge (" << cg_->GetNumIterations()
+                  << " iterations, |r| = " << cg_->GetFinalNorm() << ")");
+      pcg_its_ += cg_->GetNumIterations();
       ZeroFixed(a);
    }
+
+   /// Total PCG iterations of the consistent-mass solves so far.
+   long ConsistentMassIterations() const { return pcg_its_; }
 
 private:
    int Block(int i, int r, int c) const { return (r * dim_ + c) * nt_ + i; }
@@ -431,9 +419,10 @@ private:
 
    void AssembleConsistentMass()
    {
-      ParBilinearForm m(&sfes_);
+      // blockdiag of the scalar consistent mass on the byNODES vector space
+      ParBilinearForm m(&vfes_);
       ConstantCoefficient rho(p_.density);
-      m.AddDomainIntegrator(new MassIntegrator(rho));
+      m.AddDomainIntegrator(new VectorMassIntegrator(rho));
       m.Assemble();
       m.Finalize();
       Ms_.reset(m.ParallelAssemble());
@@ -559,7 +548,21 @@ private:
    Vector M_, Cb_, b_, bc_;
    std::unique_ptr<HypreParMatrix> Ms_;
    Array<int> has_dashpot_;
-   mutable Vector cx_, tmp_, xc_, yc_;   ///< device scratch (ApplySystem, KineticEnergy, MaxNodalSpeed)
+   mutable Vector tmp_;   ///< device scratch (KineticEnergy, MaxNodalSpeed)
+   /// (M + h alpha M_L + h C_b), the operator SolveConsistent inverts.
+   struct SystemOperator : public Operator
+   {
+      const ExplicitElasticityOperator &o;
+      SystemOperator(const ExplicitElasticityOperator &o_, int n) : Operator(n), o(o_) {}
+      void Mult(const Vector &x, Vector &y) const override { o.ApplySystem(o.sys_h_, o.sys_al_, x, y); }
+   };
+   mutable std::unique_ptr<SystemOperator> sys_;
+   mutable std::unique_ptr<OperatorJacobiSmoother> jac_;
+   mutable std::unique_ptr<CGSolver> cg_;
+   mutable Vector pdiag_, bc_rhs_;
+   mutable real_t sys_h_ = -1.0, sys_al_ = -1.0;
+   mutable long pcg_its_ = 0;
+   const Array<int> no_ess_;   ///< device scratch (ApplySystem, KineticEnergy, MaxNodalSpeed)
    real_t peak_max_ = 0.0;
 };
 

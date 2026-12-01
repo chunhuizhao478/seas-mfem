@@ -597,7 +597,9 @@ int main(int argc, char *argv[])
    D.Read();   // valid on the device too: the prolongation copy D -> dL_ then stays there
    Vector u_prev(S.u), fext_prev(n), fdamp_prev(n), fkv_prev(n), fmass_prev(n);
    Vector du(n), fsum(n), un(n);   // device scratch of the work accounting
-   for (Vector *w : {&u_prev, &fext_prev, &fdamp_prev, &fkv_prev, &fmass_prev, &du, &fsum, &un})
+   Vector u_n_buf(n), d_n_buf(D.Size());   // u^n, d^n of the step
+   for (Vector *w : {&u_prev, &fext_prev, &fdamp_prev, &fkv_prev, &fmass_prev, &du, &fsum, &un,
+                     &u_n_buf, &d_n_buf})
    {
       w->UseDevice(true);
    }
@@ -626,6 +628,7 @@ int main(int argc, char *argv[])
       return std::min(ev, c.end_time);
    };
 
+   const long pcg_its0 = op.ConsistentMassIterations();   // excludes the power iterations
    tic_toc.Clear();
    tic_toc.Start();
    while (S.t < c.end_time - eps_t)
@@ -645,8 +648,10 @@ int main(int argc, char *argv[])
          H = op.KineticEnergy(S.v_half) + glob;
       }
       if (step_n == 1) { H_ref = H; }
-      const Vector u_n(S.u);
-      const Vector d_n(D);
+      u_n_buf = S.u;   // persistent buffers: no allocation per step
+      d_n_buf = D;
+      const Vector &u_n = u_n_buf;
+      const Vector &d_n = d_n_buf;
       // hydromech: pore-pressure force of p^n at d^n; the values at t^n for the output
       const real_t Ef_out = Ef_n, Wfd_out = W_fdiss, Wfb_out = W_fbdry;
       real_t p_rng[2] = {0.0, 0.0};
@@ -864,6 +869,12 @@ int main(int argc, char *argv[])
    {
       mfem::out << "done: " << S.step << " steps to t = " << S.t << " in " << tic_toc.RealTime()
                 << " s (" << tic_toc.RealTime() / std::max<long>(S.step, 1) << " s/step)\n";
+      if (c.consistent_mass)
+      {
+         const long its = op.ConsistentMassIterations() - pcg_its0;
+         mfem::out << "  consistent-mass PCG iterations " << its << " ("
+                   << real_t(its) / std::max<long>(S.step, 1) << " per step)\n";
+      }
       if (hydromech)
       {
          mfem::out << "  pore-pressure PCG iterations " << pp_its_total << "\n";
