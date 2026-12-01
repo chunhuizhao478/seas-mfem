@@ -18,38 +18,42 @@
 # the short ones first: job 111936 spent its hour in part A); a part that
 # fails is reported and the job goes on; the exit code is 0 only if every run
 # passed.  The seconds of each part are in summary.txt.
-# Wall time 2 h (the limit of gpu-dev): build 2.5 min (111936); parts D and F
-# are a subset of job 110076 (59 min with its build); part A <= 22 min from
-# the times of 111936 if several ranks stay as slow as there; parts B, C and
-# E have not run on Horizon (T-bend has 19,986 DOFs; minutes in the cloud).
+# Gates as in plan Q1.4 revision 3 (after jobs 111936 and 112261).
+# Wall time 2 h (the limit of gpu-dev).  From the part times of job 112261
+# (2919 s): build 137 s; B 1317 s there for 3 rank counts of adaptive steps,
+# here about 22 min of fixed steps + 17 of adaptive steps on 2 rank counts;
+# C 55 s; D 302 s; E 81 s there, here 2 runs on 4 ranks; F 241 s; A: the
+# 1e-13 references about 23 min (21 min at 1e-12 in job 111936), the cuda
+# runs 4 min, A4 205 s.  The switch runs of B1 (6 runs, about 1 min each) have
+# never run on Horizon and are not measured.  About 96 min in all.
 #   A  V-Q5, V-Q5s  seas_test_qd_pcg on T-plane: 10 right-hand sides, both
 #      preconditioners, the smoothers l1_jacobi and chebyshev, zero and
-#      projection guess, pcg_rel_tol 1e-12.  A run without a device writes
-#      the solutions (taken from REF_FROM, the files of job 111936, when
-#      they are there: those runs took 21 of its 60 minutes).  In this order:
+#      projection guess, pcg_rel_tol SOLVE_PCG_TOL (1e-13; at 1e-12 one of 12
+#      cases reached 1.045e-10 in jobs 111936 and 112261, and 5.8e-12 at
+#      1e-13).  A run without a device writes the solutions (or they are
+#      taken from REF_FROM).  In this order:
 #      A1 --device cuda --hypre device compares with them (<= SOLVE_TOL,
 #         default 1e-10), each rank on its own GPU (up to the node's 4);
-#      A2 not a gate ("INFO" in summary.txt): 1 rank, chebyshev, projection
-#         at pcg_rel_tol 1e-13.  In job 111936 this run's "amg" traction
-#         differed by 1.045e-10 at 1e-12 (the one failure); the tighter run
-#         shows whether the solve tolerance sets it;
-#      A3 not a gate: ranks > 1, l1_jacobi, zero guess, all ranks on GPU 0
-#         (--device-id 0).  Job 111936 ran everything so, and 2 and 4 ranks
-#         were 12 to 60 times slower per solve than 1 rank;
 #      A4 --device cuda --hypre host on HOST_HYPRE_RANKS (default "4"; job
-#         111936 ran this gate on 1, 2 and 4 ranks: <= 1.6e-14; the 1- and
-#         2-rank runs are not repeated).
+#         111936 ran this gate on 1, 2 and 4 ranks: <= 1.6e-14).
 #      Each cuda run records which GPUs hold a process 20 s in (nvidia-smi).
 #      The table of
 #      iterations and seconds per solve is the input to the choice of the GPU
 #      smoother.  "host" in this job is the host CPU of the GPU node (Grace
 #      cores), not a CPU baseline.
 #   B  V-Q5 (cycle)  test_qd_pcg_device.sh, --device cuda against no device,
-#      pcg_rel_tol 1e-12 fixed: CYCLE_STEPS (20) QD steps of
-#      seas_fd_cycle_driver on T-bend, fault fields <= CYCLE_TOL (1e-10);
-#      then the switch: QD, 30 dynamic steps, back to QD (one QD solve, the
-#      guard stops the run), <= SWITCH_TOL (1e-9, the limit of the 300-step
-#      runs of job 110076).
+#      pcg_rel_tol 1e-12 fixed, seas_fd_cycle_driver on T-bend:
+#      B1 (gate) CYCLE_STEPS (20) FIXED steps of FIXED_DT (0.1 s; the step
+#         control off), fault fields <= CYCLE_TOL (1e-10); then the switch:
+#         QD, 30 dynamic steps, back to QD (one QD solve, the guard stops the
+#         run), <= SWITCH_TOL (1e-9, the limit of the 300-step runs of job
+#         110076).  The switch runs also when the QD comparison fails.
+#      B2 (not a gate) 20 adaptive steps on ADAPTIVE_RANKS (1 4), as job
+#         112261: there cuda against host differed by 4.7e-10 to 2.1e-9 in
+#         time.  Two host runs differ as much (same smoother, 1 against 4
+#         ranks: 7.1e-10 at 1e-12, 5.0e-10 at 1e-14): the step-size control
+#         amplifies round-off.  With fixed steps two host smoothers agree to
+#         2.0e-12 and 2 against 4 ranks in every printed digit.
 #   C  V-Q4g  test_qd_pcg_restart.sh with --device cuda on 1 rank: the restart
 #      repeats the uninterrupted GPU run byte for byte and in PCG iterations.
 #      This asks that hypre's AMG setup and products on the GPU give the same
@@ -58,8 +62,13 @@
 #      restated with a bound.
 #   D  U-G3, U-G4 W, U-G5 W of P1.9 to P1.11, one step, with --hypre device
 #      (job 110076 ran them with hypre on the host), <= 1e-12.
-#   E  PCG against MUMPS with hypre on the GPU (U-Q1 with --device cuda):
-#      MUMPS takes the matrix from the device.
+#   E  PCG against MUMPS with hypre on the GPU (U-Q1 with --device cuda, 4
+#      ranks, tolerances 1e-10 and 1e-12): MUMPS takes the matrix from the
+#      device.  "amg": the test's limits (100 x tolerance).  aux_h1 with
+#      l1_jacobi: residual and displacement pass, and the shear-traction
+#      error / tolerance is within a factor 2 of the host's (354 at 1e-10,
+#      530 at 1e-12; the factor 100 holds only for the default smoother,
+#      which hypre does not run on a GPU).
 #   F  V-G1 again at this commit: U-G1 (the cycle's dynamic phase with the
 #      dense-block and fused stiffness, which read K through HypreHostRead)
 #      one step <= 1e-12 and 300 steps <= FULL_TOL (1e-9), hypre on the GPU
@@ -105,9 +114,12 @@ CYCLE_STEPS="${CYCLE_STEPS:-20}"
 SMOOTHERS="${SMOOTHERS:-l1_jacobi chebyshev}"
 SWITCH_TOL="${SWITCH_TOL:-1e-9}"
 HOST_HYPRE_RANKS="${HOST_HYPRE_RANKS:-4}"
-# the no-device solutions of part A that job 111936 wrote at 86e55e36 (the
-# no-device path of the test is unchanged since); a missing file is computed
-REF_FROM="${REF_FROM-${SCRATCH}/ucerf3d_qd_device/job111936/ref}"
+SOLVE_PCG_TOL="${SOLVE_PCG_TOL:-1e-13}"
+FIXED_DT="${FIXED_DT:-0.1}"
+ADAPTIVE_RANKS="${ADAPTIVE_RANKS:-1 4}"
+# a folder with no-device solutions of part A at SOLVE_PCG_TOL from an earlier
+# job (none yet at 1e-13); a missing file is computed
+REF_FROM="${REF_FROM-}"
 FULL_TOL="${FULL_TOL:-1e-9}"
 { echo "job ${SLURM_JOB_ID} on $(hostname), $(date -u +%FT%TZ), commit ${SHA} (${ROOT}); parts ${PARTS}; ranks ${RANKS}"
   echo "CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES-unset} SLURM_JOB_GPUS=${SLURM_JOB_GPUS-unset}"
@@ -162,17 +174,28 @@ part_done () {   # NAME: the seconds since the last part ended
    echo "TIME part $1: $(( now - TP )) s (job at $(( now - T0 )) s)" | tee -a "${SUMMARY}"; TP=${now}
 }
 
-# B: the cycle driver, QD steps
+# B: the cycle driver
 if want B; then
+   # B1 (gate): 20 fixed steps and the switch test
    for np in ${RANKS}; do
-      MPIRUN="ibrun -o 0" MPIRUN_NP=-n PCG_FIXED_TOL=1e-12 SWITCH_TOL="${SWITCH_TOL}" tests/ucerf3d/test_qd_pcg_device.sh \
-         tests/ucerf3d/configs/T-bend_qd_pcg.toml "${OUT}/B_np${np}" "${CYCLE_STEPS}" "${np}" cuda \
-         "${CYCLE_TOL}" l1_jacobi device > "${OUT}/B_np${np}.log" 2>&1; rc=$?
+      FIXED_DT="${FIXED_DT}" MPIRUN="ibrun -o 0" MPIRUN_NP=-n PCG_FIXED_TOL=1e-12 SWITCH_TOL="${SWITCH_TOL}" \
+         tests/ucerf3d/test_qd_pcg_device.sh \
+         tests/ucerf3d/configs/T-bend_qd_pcg.toml "${OUT}/B_fixed_np${np}" "${CYCLE_STEPS}" "${np}" cuda \
+         "${CYCLE_TOL}" l1_jacobi device > "${OUT}/B_fixed_np${np}.log" 2>&1; rc=$?
       res=PASS; [ "${rc}" = 0 ] || res=FAIL
-      note "${res}" "B V-Q5 cycle np ${np}: exit ${rc}"
-      grep -a -E "^   hypre: |QD-SOLVER|PASSED|FAILED|NOTE|MFEM abort|ERROR" "${OUT}/B_np${np}.log" | cut -c1-300 | tee -a "${SUMMARY}"
+      note "${res}" "B V-Q5 cycle, fixed steps of ${FIXED_DT} s, and switch, np ${np}: exit ${rc}"
+      grep -a -E "^   hypre: |QD-SOLVER|PASSED|FAILED|FAIL |NOTE|back to QD|MFEM abort|ERROR" "${OUT}/B_fixed_np${np}.log" | cut -c1-300 | tee -a "${SUMMARY}"
    done
-   part_done B
+   part_done B1
+   # B2 (not a gate): 20 adaptive steps, as job 112261 ran
+   for np in ${ADAPTIVE_RANKS}; do
+      FIXED_DT= MPIRUN="ibrun -o 0" MPIRUN_NP=-n PCG_FIXED_TOL=1e-12 SWITCH_STEPS=0 tests/ucerf3d/test_qd_pcg_device.sh \
+         tests/ucerf3d/configs/T-bend_qd_pcg.toml "${OUT}/B_adaptive_np${np}" "${CYCLE_STEPS}" "${np}" cuda \
+         "${CYCLE_TOL}" l1_jacobi device > "${OUT}/B_adaptive_np${np}.log" 2>&1; rc=$?
+      echo "INFO B cycle, adaptive steps, np ${np}: exit ${rc} (not a gate; host floor between rank counts 5e-10 to 7e-10)" | tee -a "${SUMMARY}"
+      grep -a -E "ok  |FAIL |MFEM abort|ERROR" "${OUT}/B_adaptive_np${np}.log" | cut -c1-300 | tee -a "${SUMMARY}"
+   done
+   part_done B2
 fi
 
 # C: restart on the device, 1 rank
@@ -213,13 +236,26 @@ if want D; then
    part_done D
 fi
 
-# E: PCG against MUMPS with hypre on the GPU
+# E: PCG against MUMPS with hypre on the GPU, 4 ranks (one GPU each)
 if want E; then
-   ibrun -n 1 -o 0 ./seas_test_qd_pcg --smoother l1_jacobi --device cuda --hypre device \
-      > "${OUT}/E_uq1_cuda.log" 2>&1; rc=$?
-   res=PASS; [ "${rc}" = 0 ] || res=FAIL
-   note "${res}" "E U-Q1 PCG against MUMPS, cuda, hypre on the device: exit ${rc}"
-   grep -a -E "^hypre: |QD-SOLVER|PASS|FAIL|MFEM abort|ERROR" "${OUT}/E_uq1_cuda.log" | cut -c1-300 | tee -a "${SUMMARY}"
+   # HOSTRATIO: shear-traction error / tolerance of aux_h1 with l1_jacobi on
+   # the host (cloud, CPU hypre 2.28, dec1074e, T-plane, 4 ranks)
+   for pair in 1e-10:354 1e-12:530; do
+      tol=${pair%%:*}; hostratio=${pair##*:}; log="${OUT}/E_uq1_cuda_tol${tol}.log"
+      ibrun -n 4 -o 0 ./seas_test_qd_pcg --smoother l1_jacobi --tol "${tol}" --device cuda --hypre device \
+         > "${log}" 2>&1; rc=$?
+      grep -a -E "^hypre: |^device id|QD-SOLVER|PASS|FAIL|MFEM abort|ERROR" "${log}" | cut -c1-300 | tee -a "${SUMMARY}"
+      # "amg": the test's own limits (100 x tolerance); every check line passes
+      namg=$(grep -a -c -E "amg .*PASS$" "${log}"); famg=$(grep -a -c -E "amg .*FAIL$" "${log}")
+      res=PASS; { [ "${namg}" -ge 4 ] && [ "${famg}" = 0 ]; } || res=FAIL
+      note "${res}" "E U-Q1 amg against MUMPS at ${tol}, cuda, hypre on the device: ${namg} checks passed, ${famg} failed (exit ${rc})"
+      # aux_h1: residual and displacement pass; the traction ratio within 2 of the host's
+      t=$(grep -a -E "U-Q1 aux_h1 fault shear traction" "${log}" | awk '{ for (i = 2; i <= NF; i++) if ($i == "<=") print $(i - 1) }' | head -1)
+      nres=$(grep -a -c -E "aux_h1 (true residual|displacement).*PASS$" "${log}")
+      res=$(awk -v t="${t:-0}" -v tol="${tol}" -v h="${hostratio}" -v n="${nres}" \
+               'BEGIN { r = t / tol; print ((n == 2 && r >= h / 2 && r <= 2 * h) ? "PASS" : "FAIL") }')
+      note "${res}" "E U-Q1 aux_h1 against MUMPS at ${tol}: shear traction error ${t:-none} = $(awk -v t="${t:-0}" -v tol="${tol}" 'BEGIN { printf "%.0f", t / tol }') x tolerance (host ${hostratio}, gate: within a factor 2), residual and displacement checks passed: ${nres} of 2"
+   done
    part_done E
 fi
 
@@ -275,27 +311,15 @@ if want A; then
    acmd () { CMD=(./seas_test_qd_pcg --reference none --smoother "$1" --guess "$2" --tol "$3"); }
    # A1: the gates with hypre on the device, one GPU per rank
    for np in ${RANKS}; do for x in ${SMOOTHERS}; do for g in zero projection; do
-      tag="np${np}_${x}_${g}"; acmd "${x}" "${g}" 1e-12
+      tag="np${np}_${x}_${g}_tol${SOLVE_PCG_TOL}"; acmd "${x}" "${g}" "${SOLVE_PCG_TOL}"
       if aref "${np}" "${tag}" "${CMD[@]}"; then
          arun gate "${np}" "${tag}" cuda_hypre_device "${CMD[@]}" --device cuda --hypre device
       else note FAIL "A V-Q5 solver ${tag}: no reference"; fi
    done; done; done
    part_done A1
-   # A2: the one failure of job 111936 again at pcg_rel_tol 1e-13 (not a gate)
-   tag="np1_chebyshev_projection_tol1e-13"; acmd chebyshev projection 1e-13
-   REF_FROM="" aref 1 "${tag}" "${CMD[@]}" \
-      && arun info 1 "${tag}" cuda_hypre_device "${CMD[@]}" --device cuda --hypre device
-   part_done A2
-   # A3: all ranks on GPU 0, as job 111936 ran (not a gate)
-   for np in ${RANKS}; do
-      [ "${np}" -gt 1 ] || continue
-      tag="np${np}_l1_jacobi_zero"; acmd l1_jacobi zero 1e-12
-      arun info "${np}" "${tag}" cuda_hypre_device_all_on_gpu0 "${CMD[@]}" --device cuda --hypre device --device-id 0
-   done
-   part_done A3
    # A4: hypre on the host in a cuda run (the test switch)
    for np in ${HOST_HYPRE_RANKS}; do for x in ${SMOOTHERS}; do for g in zero projection; do
-      tag="np${np}_${x}_${g}"; acmd "${x}" "${g}" 1e-12
+      tag="np${np}_${x}_${g}_tol${SOLVE_PCG_TOL}"; acmd "${x}" "${g}" "${SOLVE_PCG_TOL}"
       [ -s "${OUT}/ref/${tag}.bin.0" ] || { note FAIL "A V-Q5 solver ${tag}, cuda_hypre_host: no reference"; continue; }
       arun gate "${np}" "${tag}" cuda_hypre_host "${CMD[@]}" --device cuda --hypre host
    done; done; done

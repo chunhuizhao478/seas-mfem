@@ -25,6 +25,15 @@
 # bound of U-G1 for a dynamic phase with the device step against the host
 # step: the two kernels sum in another order, so the bits may differ).
 #
+# FIXED_DT=S: both runs take fixed steps of S seconds (the PETSc option
+# -ts_adapt_type none appended to a copy of the deck's options file).  The
+# step-size control amplifies differences at round-off level to about 5e-10
+# in 20 steps between any two runs that are not bit-identical (two rank
+# counts, two smoothers, host and GPU; plan Q1.4 revision 3, section 2a), so
+# a comparison with a bound is made on fixed steps.
+# A failed comparison of the QD steps does not stop the script: the switch
+# part runs too, and the exit code is 1 if either failed.
+#
 # MPIRUN overrides the launcher (default "mpirun"), MPIRUN_NP its rank-count
 # option.  PCG_FIXED_TOL=T: both decks solve to pcg_rel_tol = T without the
 # tolerance rule (for cuda).  Exit code 0 = PASSED.
@@ -63,6 +72,16 @@ if [ -n "${PCG_FIXED_TOL:-}" ]; then
    grep -q "^pcg_rel_tol = $PCG_FIXED_TOL" "$WORK/host.toml" \
       || { echo "FAILED: $DECK has no pcg_rel_tol line to set"; exit 1; }
 fi
+if [ -n "${FIXED_DT:-}" ]; then
+   OPT=$(grep -E '^petsc_options' "$WORK/host.toml" | head -1 | sed -E 's/.*"(.*)".*/\1/')
+   [ -f "$OPT" ] || { echo "FAILED: FIXED_DT needs the deck's petsc_options file, got '$OPT'"; exit 1; }
+   { cat "$OPT"; echo "-ts_adapt_type none"; } > "$WORK/petsc_fixed.cfg"
+   sed -i -E -e "s#^petsc_options *=.*#petsc_options = \"$WORK/petsc_fixed.cfg\"#" \
+             -e "s/^dt_initial *=.*/dt_initial = $FIXED_DT/" "$WORK/host.toml"
+   grep -q "^petsc_options = \"$WORK/petsc_fixed.cfg\"" "$WORK/host.toml" \
+      && grep -q "^dt_initial = $FIXED_DT" "$WORK/host.toml" \
+      || { echo "FAILED: $DECK has no petsc_options / dt_initial lines to set"; exit 1; }
+fi
 sed -E 's/^\[cycle\]$/[cycle]\ndevice_step = true/' "$WORK/host.toml" > "$WORK/device.toml"
 grep -q '^pcg_smoother' "$WORK/host.toml" && grep -q '^device_step' "$WORK/device.toml" \
    || { echo "FAILED: could not derive the decks from $DECK"; exit 1; }
@@ -76,7 +95,8 @@ $MPIRUN $NPFLAG "$NP" $DRIVER --deck "$WORK/device.toml" --output-dir "$WORK/dev
 grep -hF "[QD-SOLVER]" "$WORK/host/run.log" "$WORK/device/run.log" | sed 's/^/   /'
 grep -hE "^Device configuration|^hypre: " "$WORK/device/run.log" | sed 's/^/   /'
 
-python3 tests/cycle/compare_runs.py "$WORK/host" "$PREFIX" "$WORK/device" "$PREFIX" --tol "$TOL"
+qd_rc=0
+python3 tests/cycle/compare_runs.py "$WORK/host" "$PREFIX" "$WORK/device" "$PREFIX" --tol "$TOL" || qd_rc=1
 
 lines() { grep -F "[QD-PCG] step" "$1" | sed -E 's/, [0-9.]+ s per solve \(rank 0\)//'; }
 lines "$WORK/host/run.log" > "$WORK/pcg_host.txt"
@@ -87,17 +107,22 @@ if cmp -s "$WORK/pcg_host.txt" "$WORK/pcg_device.txt"; then
    echo "PASSED: U-Q5: the same PCG solves, iterations and tolerances in $n steps"
 elif [ "$DEVICE" = "debug" ]; then
    echo "FAILED: U-Q5: the [QD-PCG] lines differ on the debug device"
-   diff "$WORK/pcg_host.txt" "$WORK/pcg_device.txt" | head -20
-   exit 1
+   diff "$WORK/pcg_host.txt" "$WORK/pcg_device.txt" | head -20 || true
+   qd_rc=1
 else
    echo "NOTE: U-Q5: [QD-PCG] lines, host (<) and $DEVICE (>):"
    diff "$WORK/pcg_host.txt" "$WORK/pcg_device.txt" | head -40 || true
 fi
-echo "PASSED: U-Q5 (cycle): --device $DEVICE --hypre $HYPRE against the host within $TOL, $NP rank(s), $STEPS steps"
+STEPKIND="steps"; [ -z "${FIXED_DT:-}" ] || STEPKIND="fixed steps of $FIXED_DT s"
+if [ "$qd_rc" = 0 ]; then
+   echo "PASSED: U-Q5 (cycle): --device $DEVICE --hypre $HYPRE against the host within $TOL, $NP rank(s), $STEPS $STEPKIND"
+else
+   echo "FAILED: U-Q5 (cycle): --device $DEVICE --hypre $HYPRE against the host, bound $TOL, $NP rank(s), $STEPS $STEPKIND"
+fi
 
 SWITCH_STEPS=${SWITCH_STEPS:-30}
 SWITCH_TOL=${SWITCH_TOL:-1e-9}
-[ "$SWITCH_STEPS" -gt 0 ] || exit 0
+[ "$SWITCH_STEPS" -gt 0 ] || exit "$qd_rc"
 for d in host device; do
    if [ -d "$WORK/${d}_switch" ]; then rm -r "$WORK/${d}_switch"; fi
    mkdir "$WORK/${d}_switch"
@@ -123,3 +148,4 @@ for d in host device; do
 done
 python3 tests/cycle/compare_runs.py "$WORK/host_switch" "$PREFIX" "$WORK/device_switch" "$PREFIX" --tol "$SWITCH_TOL"
 echo "PASSED: U-Q5 (switch): QD, $SWITCH_STEPS dynamic steps and back, --device $DEVICE --hypre $HYPRE against the host within $SWITCH_TOL, $NP rank(s)"
+exit "$qd_rc"
