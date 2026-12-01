@@ -13,12 +13,23 @@
 # seas_test_nitsche_p3 --bench-mf (tests/verification/test_nitsche_p3.cpp).
 # Every part runs; the job exits 1 when any failed.
 #
-#   [1] build    build_horizon.sh MODE=cpu, STAGE "mfem seas" (the script's
-#                own modules: gcc/13.2.0 openmpi/5.0.11 nvpl/26.9
-#                cmake/3.31.5), target seas_test_nitsche_p3.  MFEM is
-#                configured in place in the clone it is submitted from; the
-#                CPU PETSc of DEPS_ROOT ($WORK/seas-gpu-deps) is read, never
-#                built here (the job stops if it is missing).
+#   [1] build    build_horizon.sh MODE=cpu WITH_HDF5=1, STAGE "hdf5 mfem
+#                seas" (the script's own modules: gcc/13.2.0 openmpi/5.0.11
+#                nvpl/26.9 cmake/3.31.5), target seas_test_nitsche_p3: the
+#                build line of the Horizon job h_k4_bench.sbatch, because
+#                the SEAS Makefile links HDF5 into this target (job 1185749
+#                was built without it and stopped at "cannot find -lhdf5").
+#                MFEM is configured in place in the clone it is submitted
+#                from; the CPU PETSc of DEPS_ROOT ($WORK/seas-gpu-deps) is
+#                read, never built here (the job stops if it is missing).
+#                Parallel HDF5 1.14.6 for this CPU stack is built once into
+#                HDF5_ROOT/hdf5-1.14.6-cpu (HDF5_ROOT = $WORK/seas-gpu-dyn-deps,
+#                next to its hdf5-1.14.6-cuda, which is not touched) from the
+#                tarball already in HDF5_ROOT/downloads (sha256 checked by
+#                build_horizon.sh; nothing is downloaded by this job), and
+#                reused when it is there.  BUILD_ONLY=1 (sbatch
+#                --export=ALL,BUILD_ONLY=1) stops after this part and the
+#                smoke of part [2]: the test build of a new stack.
 #   [2] smoke    --bench-mf step, N = 2, p = 1 to 6, 144 ranks, 5 steps
 #   [3] step     what a step costs: N = ${N:-12} (165,888 tets at 12, the box
 #                of the Horizon job h_k4_bench.sbatch), p = 1 to 6, 144
@@ -56,6 +67,8 @@ export OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 NVPL_BLAS_NUM_THREADS=1 NVPL_LAP
 : "${WORK:?v_k4_cpu_bench: WORK is not set}"
 ROOT=$(cd "$SLURM_SUBMIT_DIR/../.." && pwd)              # submitted from miniapps/seas
 DEPS_ROOT=${DEPS_ROOT:-$WORK/seas-gpu-deps}
+HDF5_ROOT=${HDF5_ROOT:-$WORK/seas-gpu-dyn-deps}
+BUILD_ONLY=${BUILD_ONLY:-0}
 T0=$(date +%s)
 
 # no other job of this user in this clone (it would build or run on the same tree)
@@ -82,16 +95,20 @@ OUT=$SCRATCH/wave_k4/v_k4_cpu_bench_$SLURM_JOB_ID
 mkdir -p "$OUT" || exit 2
 ls -d "$DEPS_ROOT"/petsc-*-cpu > /dev/null 2>&1 \
    || { echo "ERROR: no CPU PETSc in $DEPS_ROOT; this job does not build it"; exit 2; }
+{ [ -f "$HDF5_ROOT/hdf5-1.14.6-cpu/include/hdf5.h" ] && [ -f "$HDF5_ROOT/hdf5-1.14.6-cpu/lib/libhdf5.settings" ]; } || [ -f "$HDF5_ROOT/downloads/hdf5-1.14.6.tar.gz" ] \
+   || { echo "ERROR: no CPU HDF5 and no hdf5-1.14.6.tar.gz in $HDF5_ROOT; this job does not download it"; exit 2; }
 
 # ---- [1] the build
 TB=$(date +%s)
-if ! MODE=cpu STAGE="mfem seas" DEPS_ROOT="$DEPS_ROOT" \
+if ! MODE=cpu STAGE="hdf5 mfem seas" WITH_HDF5=1 \
+      DEPS_ROOT="$DEPS_ROOT" HDF5_ROOT="$HDF5_ROOT" \
       PROVENANCE_FILE="$OUT/build_provenance_cpu.txt" \
       SEAS_TARGETS="seas_test_nitsche_p3" JOBS=72 \
       bash build_horizon.sh > "$OUT/build.log" 2>&1; then
    echo "BUILD: FAIL ($OUT/build.log)"; tail -40 "$OUT/build.log"; exit 1
 fi
 grep -q '^MFEM_USE_CUDA *= NO' config/config.mk || { echo "ERROR: $ROOT is not a CPU build"; exit 2; }
+grep -q '^MFEM_USE_HDF5 *= YES' config/config.mk || { echo "ERROR: $ROOT is built without HDF5"; exit 2; }
 echo "BUILD: done at $SHA in $(( $(date +%s) - TB )) s"
 module load gcc/13.2.0 openmpi/5.0.11 nvpl/26.9 cmake/3.31.5
 { echo "job $SLURM_JOB_ID on $(hostname), $(date -u +%FT%TZ), commit $SHA ($ROOT)"
@@ -119,6 +136,10 @@ NR=${SLURM_NTASKS:-144}
 
 # ---- [2] smoke
 bench smoke "$NR" step --n 2 --steps 5 --pmin 1 --pmax 6
+if [ "$BUILD_ONLY" = 1 ]; then
+   echo "K4 CPU build check (BUILD_ONLY=1): $([ $fail = 0 ] && echo PASS || echo FAIL); commit $SHA; logs in $OUT; total $(( $(date +%s) - T0 )) s"
+   exit $fail
+fi
 
 # ---- [3] what a step costs
 for P in 1 2 3 4 5 6; do
