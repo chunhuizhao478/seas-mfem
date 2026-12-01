@@ -540,11 +540,27 @@ void SEASQuasiDynamicOperator<MeshType, DomainOpType, FaultOpType>::Mult(
 
    // Debug: check for NaN in slip before domain solve
 #ifndef NDEBUG
-   slip_.HostRead();
-   for (int i = 0; i < slip_.Size(); i++)
+   if (Device::Allows(Backend::DEVICE_MASK) && slip_.UseDevice())
    {
-      MFEM_VERIFY(std::isfinite(slip_(i)),
-         "NaN/Inf in slip at DOF " << i << ": " << slip_(i));
+      // On a device the slip stays there: the loop below would copy it
+      // to the host in every stage (UCERF 3-D plan Q1.4d, Horizon job
+      // 115125: one device-to-host copy of the slip per stage, in
+      // seas:slip_expand).  The sum of squares is computed on the device; a
+      // NaN or Inf entry makes it non-finite, so none is missed.  (It also
+      // overflows if the entries reach about 1e152 m, which then aborts
+      // although every entry is finite.)
+      const real_t s2 = slip_ * slip_;
+      MFEM_VERIFY(std::isfinite(s2), "NaN/Inf in the slip (sum of squares "
+                  << s2 << "; on a GPU the DOF is not located)");
+   }
+   else
+   {
+      slip_.HostRead();
+      for (int i = 0; i < slip_.Size(); i++)
+      {
+         MFEM_VERIFY(std::isfinite(slip_(i)),
+            "NaN/Inf in slip at DOF " << i << ": " << slip_(i));
+      }
    }
 #endif
 
