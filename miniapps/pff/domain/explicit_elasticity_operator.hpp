@@ -28,8 +28,9 @@
 // vector space (VectorMassIntegrator: blockdiag of the scalar mass, byNODES), so
 // a product is one SpMV; the PCG of SolveConsistent, its operator and its Jacobi
 // preconditioner are built once and reused (no device allocation per step).
-// Ms_ stays on
-// the device only with a GPU-enabled hypre.
+// Ms_ is assembled on the host; its product stays on the device only with a
+// GPU-enabled hypre. Its entries round as (s_i s_j) w (VectorMassIntegrator)
+// instead of (w s_i) s_j (MassIntegrator): equal to round-off, not bit for bit.
 
 #ifndef MFEM_PFF_EXPLICIT_ELASTICITY_OPERATOR_HPP
 #define MFEM_PFF_EXPLICIT_ELASTICITY_OPERATOR_HPP
@@ -319,7 +320,7 @@ public:
    /// the lumped (M + h C_b diag) as Jacobi preconditioner.
    void SolveConsistent(const Vector &rhs, real_t h, real_t alpha, Vector &a) const
    {
-      const int n = rhs.Size(), D = dim_;
+      const int n = rhs.Size();
       if (!cg_)
       {
          sys_.reset(new SystemOperator(*this, n));
@@ -344,16 +345,7 @@ public:
       {
          sys_h_ = h;
          sys_al_ = alpha;
-         const int NT = nt_;
-         const auto M = M_.Read();
-         const auto C = Cb_.Read();
-         auto P = pdiag_.Write();
-         mfem::forall(n, [=] MFEM_HOST_DEVICE (int k)
-         {
-            const int c = k / NT, i = k % NT;
-            P[k] = (1.0 + h * alpha) * M[i] + h * C[(c * D + c) * NT + i];
-         });
-         ZeroFixed(pdiag_, 1.0);
+         SystemDiagonal(h, alpha, pdiag_);
          jac_->Setup(pdiag_);
       }
       bc_rhs_ = rhs;
@@ -367,6 +359,27 @@ public:
       pcg_its_ += cg_->GetNumIterations();
       ZeroFixed(a);
    }
+
+   /// d = diag of the lumped (M + h alpha M_L + h C_b), 1 on the fixed dofs:
+   /// the Jacobi preconditioner of SolveConsistent.
+   void SystemDiagonal(real_t h, real_t alpha, Vector &d) const
+   {
+      const int n = dim_ * nt_, D = dim_, NT = nt_;
+      d.SetSize(n);
+      d.UseDevice(true);
+      const auto M = M_.Read();
+      const auto C = Cb_.Read();
+      auto P = d.Write();
+      mfem::forall(n, [=] MFEM_HOST_DEVICE (int k)
+      {
+         const int c = k / NT, i = k % NT;
+         P[k] = (1.0 + h * alpha) * M[i] + h * C[(c * D + c) * NT + i];
+      });
+      ZeroFixed(d, 1.0);
+   }
+
+   /// The consistent mass on the vector space (nullptr with the lumped mass).
+   const HypreParMatrix *ConsistentMass() const { return Ms_.get(); }
 
    /// Total PCG iterations of the consistent-mass solves so far.
    long ConsistentMassIterations() const { return pcg_its_; }
@@ -422,7 +435,9 @@ private:
       // blockdiag of the scalar consistent mass on the byNODES vector space
       ParBilinearForm m(&vfes_);
       ConstantCoefficient rho(p_.density);
-      m.AddDomainIntegrator(new VectorMassIntegrator(rho));
+      auto *vm = new VectorMassIntegrator(rho);
+      vm->SetVDim(dim_);   // the vector space has vdim = dim (not the default spaceDim)
+      m.AddDomainIntegrator(vm);
       m.Assemble();
       m.Finalize();
       Ms_.reset(m.ParallelAssemble());
@@ -562,7 +577,7 @@ private:
    mutable Vector pdiag_, bc_rhs_;
    mutable real_t sys_h_ = -1.0, sys_al_ = -1.0;
    mutable long pcg_its_ = 0;
-   const Array<int> no_ess_;   ///< device scratch (ApplySystem, KineticEnergy, MaxNodalSpeed)
+   const Array<int> no_ess_;   ///< empty essential-dof list of jac_ (it keeps a pointer)
    real_t peak_max_ = 0.0;
 };
 

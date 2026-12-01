@@ -21,6 +21,10 @@
 //   - consistent mass (-cm diagnostic, MOOSE ADInertialForce): KE of a rigid
 //     translation = 1/2 rho |Omega| |v|^2 (closed form), and the PCG solve
 //     inverts M_c (+ h C_b on the dashpot face): A^{-1} (A x) = x.
+//   - the vector consistent mass (VectorMassIntegrator) equals the scalar
+//     MassIntegrator mass per component to 1e-14; the persistent PCG gives,
+//     after an h or alpha change (also alpha alone), the iterations and solution of a fresh one,
+//     and repeats a parameter set's solve.
 //   - SplitElasticityIntegrator::AssembleElementGrad (spectral, d != 0) =
 //     central differences of AssembleElementVector (the qs Newton tangent,
 //     RACCOON mode II), on a quad and a triangle.
@@ -232,12 +236,94 @@ static void Check(Mesh &serial, const char *label)
       x.Randomize(7);
       x -= 0.5;
       for (int t : fixed) { x(t) = 0.0; }
+      // The vector mass (VectorMassIntegrator on the byNODES space) equals the
+      // scalar MassIntegrator mass applied per component, up to round-off in
+      // the element entries ((s_i s_j) w vs (w s_i) s_j).
+      {
+         ParBilinearForm ms(&S);
+         ConstantCoefficient rho(pc.density);
+         ms.AddDomainIntegrator(new MassIntegrator(rho));
+         ms.Assemble();
+         ms.Finalize();
+         std::unique_ptr<HypreParMatrix> Msc(ms.ParallelAssemble());
+         Vector yv(n), ys(n), xc(nt), yc(nt);
+         opc.ConsistentMass()->Mult(x, yv);
+         x.HostRead();
+         for (int c = 0; c < dim; c++)
+         {
+            xc.HostWrite();   // host fill: invalidate any device copy (GPU hypre reads the device)
+            for (int i = 0; i < nt; i++) { xc(i) = x(c * nt + i); }
+            Msc->Mult(xc, yc);
+            yc.HostRead();
+            ys.HostReadWrite();
+            for (int i = 0; i < nt; i++) { ys(c * nt + i) = yc(i); }
+         }
+         yv.HostRead();
+         ys -= yv;
+         TEST_ASSERT(ys.Normlinf() <= 1e-14 * yv.Normlinf(),
+                     "consistent mass: vector mass = blockdiag(scalar mass) to 1e-14");
+         std::cout << "  |M_vec x - blockdiag(M) x|_inf / |M_vec x|_inf = "
+                   << ys.Normlinf() / yv.Normlinf() << "\n";
+      }
+      // The PCG, its operator and its Jacobi diagonal persist across calls and
+      // are rebuilt when h or alpha change: invert for four parameter sets in
+      // turn (k = 2 changes alpha only, keeping h), and repeat the first set
+      // (same result to round-off).
+      // The k = 1 and k = 2 solves are also compared with a fresh operator
+      // solving the same system: same iteration count and solution, so a stale
+      // Jacobi diagonal (which PCG would still converge with) is caught.
+      // Tolerances 1e-13 (not ==): device reductions may sum in another order.
+      const real_t hs[4] = {1e-7, 3e-7, 3e-7, 1e-7}, als[4] = {2e5, 0.0, 1e5, 2e5};
+      Vector first;
+      for (int k = 0; k < 4; k++)
+      {
+         opc.ApplySystem(hs[k], als[k], x, r);
+         const long its0 = opc.ConsistentMassIterations();
+         opc.SolveAcceleration(r, hs[k], xs, als[k]);
+         const long its = opc.ConsistentMassIterations() - its0;
+         if (k == 0) { first = xs; first.HostRead(); }
+         if (k == 1 || k == 2)
+         {
+            // independent PCG built here, Jacobi on the current diagonal
+            struct Sys : public Operator
+            {
+               const ExplicitElasticityOperator &o; real_t h, al;
+               Sys(const ExplicitElasticityOperator &o_, real_t h_, real_t al_, int n_)
+                  : Operator(n_), o(o_), h(h_), al(al_) {}
+               void Mult(const Vector &a, Vector &b) const override { o.ApplySystem(h, al, a, b); }
+            } A(opc, hs[k], als[k], n);
+            Vector dref;
+            opc.SystemDiagonal(hs[k], als[k], dref);
+            const Array<int> noess;
+            OperatorJacobiSmoother J(dref, noess, 1.0);
+            CGSolver cg(MPI_COMM_WORLD);
+            cg.SetOperator(A);
+            cg.SetPreconditioner(J);
+            cg.SetRelTol(1e-12);
+            cg.SetAbsTol(0.0);
+            cg.SetMaxIter(500);
+            Vector xf(n);
+            xf.UseDevice(true);
+            xf = 0.0;
+            cg.Mult(r, xf);
+            TEST_ASSERT(cg.GetNumIterations() == its,
+                        "consistent mass: reused PCG takes the iterations of a fresh one after (h, alpha) change");
+            xf -= xs;
+            TEST_ASSERT(xf.Normlinf() <= 1e-13 * xs.Normlinf(),
+                        "consistent mass: reused PCG solve = fresh PCG solve after (h, alpha) change");
+         }
+         if (k == 3)
+         {
+            Vector d(xs);
+            d -= first;
+            TEST_ASSERT(d.Normlinf() <= 1e-13 * first.Normlinf(),
+                        "consistent mass: repeated (h, alpha) gives the same solve");
+         }
+         xs -= x;
+         TEST_ASSERT(xs.Normlinf() <= 1e-9 * x.Normlinf(),
+                     "consistent mass: PCG solve inverts M_c + h alpha M_L + h C_b");
+      }
       const real_t h = 1e-7, alpha = 2e5;
-      opc.ApplySystem(h, alpha, x, r);
-      opc.SolveAcceleration(r, h, xs, alpha);
-      xs -= x;
-      TEST_ASSERT(xs.Normlinf() <= 1e-9 * x.Normlinf(),
-                  "consistent mass: PCG solve inverts M_c + h alpha M_L + h C_b");
       // lumped path through the same interface
       {
          ExplicitElasticityParams pl = pc;
