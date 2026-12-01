@@ -3,6 +3,7 @@
 Systems trace of seas_bp5_full, placed in the driver's NVTX ranges.
 
     python3 jobs/vista/g4_trace_check.py REPORT.sqlite --fault-dofs N [--gate]
+                                         [--gate-contexts stage[,monitor,step]]
 
 REPORT.sqlite is `nsys export --type sqlite` of a CUDA build of
 seas_bp5_full run with --stage-timers (which turns its NVTX ranges on).
@@ -26,6 +27,12 @@ DOF, a third of the state on a 3-D fault, so it is stricter than
 state-sized.  Output events bring the state to the host by design; they are
 counted, not gated.  Without --gate the script only reports (multi-GPU
 traces, where halo exchanges may stage through the host).
+
+--gate-contexts narrows the verdict to some of the three contexts (UCERF
+3-D plan Q1.4d gates the inside of a stage; the cycle driver reads the slip
+rate and the traction on the host once per accepted step for the PCG
+tolerance rule, between stages; read from the code, not measured).  The
+default is all three, as for G4.
 
 Exit: 0 pass (or report only), 1 gate failed, 2 the trace has no copies
 table or no seas:* ranges, so it cannot answer.
@@ -171,9 +178,16 @@ def main():
                     help="the rank's fault DOF count from the run log")
     ap.add_argument("--gate", action="store_true",
                     help="exit 1 on a fault-sized copy in a gated context")
+    ap.add_argument("--gate-contexts", default=",".join(GATED),
+                    help="comma list of the contexts the verdict counts "
+                    "(default: stage,monitor,step); fault-sized copies in "
+                    "the other ones are still printed")
     ap.add_argument("--top", type=int, default=10)
     args = ap.parse_args()
 
+    gate_ctx = tuple(c for c in args.gate_contexts.split(",") if c)
+    if not gate_ctx or any(c not in GATED for c in gate_ctx):
+        ap.error(f"--gate-contexts takes names from {','.join(GATED)}")
     fault_bytes = 8 * args.fault_dofs
     db = sqlite3.connect(f"file:{args.sqlite}?mode=ro", uri=True)
     have = tables(db)
@@ -243,7 +257,11 @@ def main():
         print(f"Output ranges that brought data to the host: "
               f"{len(output_spans_with_big)} of {n_output}")
 
-    gated = [(ctx, b) for ctx in GATED for b in big[ctx]]
+    gated = [(ctx, b) for ctx in gate_ctx for b in big[ctx]]
+    if gate_ctx != GATED:
+        print(f"Verdict counts the contexts: {', '.join(gate_ctx)} "
+              f"(not counted here: "
+              f"{', '.join(f'{c} {len(big[c])}' for c in GATED if c not in gate_ctx)})")
     if gated:
         print()
         print(f"Largest fault-sized copies in gated contexts "
@@ -257,10 +275,16 @@ def main():
     if broken:
         print("TRACE CHECK: NO RESULT (" + "; ".join(broken) + ")")
         return 2
-    found = (f"{len(gated)} fault-sized host-device copies in stage, "
-             f"monitor or step" if gated else
-             "no fault-sized host-device copy in a stage, in the monitor "
-             "outside output, or between stages")
+    if gate_ctx == GATED:
+        found = (f"{len(gated)} fault-sized host-device copies in stage, "
+                 f"monitor or step" if gated else
+                 "no fault-sized host-device copy in a stage, in the monitor "
+                 "outside output, or between stages")
+    else:
+        where = ", ".join(gate_ctx)
+        found = (f"{len(gated)} fault-sized host-device copies in: {where}"
+                 if gated else
+                 f"no fault-sized host-device copy in: {where}")
     if args.gate:
         print(f"TRACE CHECK: {'FAIL' if gated else 'PASS'} ({found})")
         return 1 if gated else 0

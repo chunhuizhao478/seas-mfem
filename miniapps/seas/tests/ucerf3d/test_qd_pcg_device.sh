@@ -34,6 +34,10 @@
 # A failed comparison of the QD steps does not stop the script: the switch
 # part runs too, and the exit code is 1 if either failed.
 #
+# QD_OPERATORS=matrix|loops: both runs with [cycle.qd].operators set to it
+# (plan Q1.4d: on a GPU only "matrix" keeps the right-hand side and the
+# traction of a stage on the device; the deck's default is "loops").
+#
 # MPIRUN overrides the launcher (default "mpirun"), MPIRUN_NP its rank-count
 # option.  PCG_FIXED_TOL=T: both decks solve to pcg_rel_tol = T without the
 # tolerance rule (for cuda).  Exit code 0 = PASSED.
@@ -82,6 +86,15 @@ if [ -n "${FIXED_DT:-}" ]; then
       && grep -q "^dt_initial = $FIXED_DT" "$WORK/host.toml" \
       || { echo "FAILED: $DECK has no petsc_options / dt_initial lines to set"; exit 1; }
 fi
+if [ -n "${QD_OPERATORS:-}" ]; then
+   # both runs with this stage path ("matrix": the stage operators, the path
+   # that stays on the GPU; "loops": the face loops, which run on the host)
+   grep -qE '^operators *=' "$WORK/host.toml" \
+      && { echo "FAILED: QD_OPERATORS: $DECK sets [cycle.qd].operators itself"; exit 1; }
+   sed -i -E "s/^\\[cycle\\.qd\\]\$/[cycle.qd]\noperators = \"$QD_OPERATORS\"/" "$WORK/host.toml"
+   grep -q "^operators = \"$QD_OPERATORS\"" "$WORK/host.toml" \
+      || { echo "FAILED: $DECK has no [cycle.qd] section to set operators in"; exit 1; }
+fi
 sed -E 's/^\[cycle\]$/[cycle]\ndevice_step = true/' "$WORK/host.toml" > "$WORK/device.toml"
 grep -q '^pcg_smoother' "$WORK/host.toml" && grep -q '^device_step' "$WORK/device.toml" \
    || { echo "FAILED: could not derive the decks from $DECK"; exit 1; }
@@ -93,6 +106,7 @@ $MPIRUN $NPFLAG "$NP" $DRIVER --deck "$WORK/device.toml" --output-dir "$WORK/dev
    --max-steps "$STEPS" --device "$DEVICE" --hypre "$HYPRE" > "$WORK/device/run.log" 2>&1 \
    || { tail -20 "$WORK/device/run.log"; echo "FAILED: the device run"; exit 1; }
 grep -hF "[QD-SOLVER]" "$WORK/host/run.log" "$WORK/device/run.log" | sed 's/^/   /'
+grep -hE "^ *QD stages: " "$WORK/host/run.log" "$WORK/device/run.log" | sed 's/^/   /'
 grep -hE "^Device configuration|^hypre: " "$WORK/device/run.log" | sed 's/^/   /'
 
 qd_rc=0

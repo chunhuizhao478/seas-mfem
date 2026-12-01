@@ -15,7 +15,10 @@
 #   the clone, at a pushed commit, clean tree)
 #
 # Deck: tests/ucerf3d/configs/T-bend_qd_pcg.toml with pcg_smoother =
-# "l1_jacobi" and device_step = true (as the U-Q5 cycle test derives it),
+# "l1_jacobi", device_step = true (as the U-Q5 cycle test derives it) and
+# [cycle.qd].operators = QD_OPERATORS ("matrix": the stage operators; job
+# 115036 ran the deck's default "loops", whose face loops run on the host
+# and copy the volume vector to the host and back in every stage),
 # TIMER_STEPS (20) adaptive QD steps, --stage-timers.  T-bend is a small test
 # mesh: the table shows the split of a stage, not production speed.
 #
@@ -33,16 +36,27 @@
 #             loop, seas:stage_total and seas:g_copy with --stage-timers,
 #             seas:monitor_output around the monitor).  1 rank: gate (no
 #             host-to-device or device-to-host copy of 8 x fault DOFs bytes
-#             or more inside a stage outside seas:g_copy, or between the
-#             stages of the time loop; the monitor's copies are output and
-#             are counted, not gated).  4 ranks:
+#             or more inside a stage outside seas:g_copy; --gate-contexts
+#             stage).  Reported, not gated: the copies between stages (with
+#             pcg_tol_rule = "step_error" the driver reads the slip rate and
+#             the traction on the host once per accepted step,
+#             QDPhase::PcgAfterStep_; read from the code, not measured), the
+#             monitor's copies, and the number
+#             of seas:g_copy ranges per stage (the plan expects 1).  4 ranks:
 #             report only (halo exchanges may stage through the host; "Use
 #             GPU-aware MPI: no").  Without nsys on the node: FAIL of part N,
 #             part T is not affected (it runs first).
+#   G  V-Q5   the cycle gate of job 113841 part B1 again with the stage
+#             operators: tests/ucerf3d/test_qd_pcg_device.sh with
+#             QD_OPERATORS, 20 fixed steps of 0.1 s at pcg_rel_tol 1e-12,
+#             cuda against host <= 1e-10, and the switch test <= 1e-9, on
+#             RANKS.  (Job 113841 passed it with "loops".)
 #
 # Time, from Horizon job 113841 (same deck, 20 steps, host + cuda runs of one
-# rank count in about 5 min, so one cuda run is under 3 min): T about 12 min,
-# N about 5 min (the trace overhead is not measured), build 2.5 min.
+# rank count in about 5 min, so one cuda run is under 3 min; job 115036: T
+# 172 s, N 54 s, build 2.3 min): T and N about 4 min, G about 21 min (B1 of
+# job 113841: 1267 s; "matrix" on the host is not timed on Horizon), build
+# 2.5 min.
 # Output: $SCRATCH/ucerf3d_qd_timers/job<id>/.
 
 set -uo pipefail
@@ -67,12 +81,20 @@ source "${ROOT}/miniapps/seas/jobs/horizon/h_dyn_env.sh" || exit 2
 OUT="${SCRATCH}/ucerf3d_qd_timers/job${SLURM_JOB_ID}"
 mkdir -p "${OUT}" || exit 2
 T0=$(date +%s)
-PARTS="${PARTS:-T N}"
+PARTS="${PARTS:-T N G}"
 RANKS="${RANKS:-1 2 4}"
 HOST_HYPRE_RANKS="${HOST_HYPRE_RANKS:-4}"
 TIMER_STEPS="${TIMER_STEPS:-20}"
 TRACE_RANKS="${TRACE_RANKS:-1 4}"
 TRACE_STEPS="${TRACE_STEPS:-2}"
+QD_OPERATORS="${QD_OPERATORS:-matrix}"
+# the whole-GPU stage is the stage operators; "loops" runs the face loops on
+# the host (job 115036) and is not what this job gates
+[ "${QD_OPERATORS}" = matrix ] || { echo "ERROR: QD_OPERATORS=${QD_OPERATORS}: this job gates \"matrix\" only"; exit 2; }
+CYCLE_STEPS="${CYCLE_STEPS:-20}"
+CYCLE_TOL="${CYCLE_TOL:-1e-10}"
+FIXED_DT="${FIXED_DT:-0.1}"
+SWITCH_TOL="${SWITCH_TOL:-1e-9}"
 { echo "job ${SLURM_JOB_ID} on $(hostname), $(date -u +%FT%TZ), commit ${SHA} (${ROOT}); parts ${PARTS}; ranks ${RANKS}"
   echo "CUDA_VISIBLE_DEVICES=${CUDA_VISIBLE_DEVICES-unset} SLURM_JOB_GPUS=${SLURM_JOB_GPUS-unset}"
   nvidia-smi --query-gpu=index,gpu_bus_id,name,driver_version,memory.total --format=csv,noheader; } \
@@ -115,8 +137,10 @@ SRC=tests/ucerf3d/configs/T-bend_qd_pcg.toml
 DECK="${OUT}/device.toml"
 PREFIX=$(grep -E '^prefix' "${SRC}" | head -1 | sed -E 's/.*"(.*)".*/\1/')
 sed -E -e 's/^(solver *= *"pcg".*)$/\1\npcg_smoother = "l1_jacobi"/' \
-       -e 's/^\[cycle\]$/[cycle]\ndevice_step = true/' "${SRC}" > "${DECK}"
+       -e 's/^\[cycle\]$/[cycle]\ndevice_step = true/' \
+       -e "s/^\\[cycle\\.qd\\]\$/[cycle.qd]\noperators = \"${QD_OPERATORS}\"/" "${SRC}" > "${DECK}"
 grep -q '^pcg_smoother = "l1_jacobi"' "${DECK}" && grep -q '^device_step = true' "${DECK}" \
+   && [ "$(grep -c -E '^operators *=' "${DECK}")" = 1 ] && grep -q "^operators = \"${QD_OPERATORS}\"" "${DECK}" \
    && [ -n "${PREFIX}" ] || { echo "ERROR: could not derive the deck from ${SRC}"; exit 2; }
 
 # ---- Runs ----
@@ -147,13 +171,16 @@ if want T; then
       ibrun -n "${np}" -o 0 ./seas_fd_cycle_driver --deck "${DECK}" --output-dir "${d}" \
          --max-steps "${TIMER_STEPS}" --device cuda --hypre "${hy}" --stage-timers > "${d}/run.log" 2>&1; rc=$?
       kill "${sampler}" 2>/dev/null; wait "${sampler}" 2>/dev/null
-      awk -F', *' '$1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ { if ($2 + 0 > m[$1] + 0) m[$1] = $2 }
+      awk -F', *' '$1 ~ /^[0-9]+$/ && $2 ~ /^[0-9]+$/ { if (!($1 in m) || $2 + 0 > m[$1] + 0) m[$1] = $2 }
                    END { for (i in m) printf "GPU %s: %s MiB; ", i, m[i]; print "" }' \
          "${d}/gpu_memory_samples.txt" > "${d}/gpu_memory.txt"
       grep -a -q "^\[QD-STAGE-TIMES\] stage total" "${d}/run.log" || res=FAIL
       [ "${rc}" = 0 ] || res=FAIL
-      note "${res}" "T V-Q5t stage times, np ${np}, cuda, hypre on the ${hy}: exit ${rc}"
-      grep -a -E "^Device configuration|^hypre: |QD-SOLVER|QD-STAGE-TIMES|MFEM abort|ERROR" "${d}/run.log" \
+      grep -a -q "^ *QD stages: ${QD_OPERATORS}" "${d}/run.log" || res=FAIL
+      grep -a -q "^Device configuration: cuda" "${d}/run.log" || res=FAIL
+      grep -a -q "^hypre: on the ${hy}" "${d}/run.log" || res=FAIL
+      note "${res}" "T V-Q5t stage times (${QD_OPERATORS}), np ${np}, cuda, hypre on the ${hy}: exit ${rc}"
+      grep -a -E "^Device configuration|^hypre: |^ *QD stages: |QD-SOLVER|QD-OPERATORS\] (Dirichlet|g\(t\)|host)|QD-STAGE-TIMES|MFEM abort|ERROR" "${d}/run.log" \
          | cut -c1-300 | tee -a "${SUMMARY}"
       echo "   largest GPU memory in use during the run ($(grep -c . "${d}/gpu_memory_samples.txt") sample lines): $(cat "${d}/gpu_memory.txt")" \
          | tee -a "${SUMMARY}"
@@ -207,12 +234,16 @@ EOF
             # 1 rank: the global fault DOF count is the rank's, and the check
             # is a gate.  More ranks: report only (the count is the global one).
             GATE_ARG=(); [ "${np}" = 1 ] && GATE_ARG=(--gate)
-            python3 jobs/vista/g4_trace_check.py "${REP}.sqlite" --fault-dofs "${FDOFS}" \
+            # the verdict counts the inside of a stage (the plan's gate); the
+            # copies between stages are printed and reported as INFO
+            python3 jobs/vista/g4_trace_check.py "${REP}.sqlite" --fault-dofs "${FDOFS}" --gate-contexts stage \
                ${GATE_ARG[@]+"${GATE_ARG[@]}"} > "${REP}_check.txt" 2>&1; crc=$?
             cat "${REP}_check.txt" | tee -a "${SUMMARY}"
             if [ "${np}" = 1 ]; then
                res=PASS; [ "${crc}" = 0 ] || res=FAIL
-               note "${res}" "N V-Q5c copy check, 1 rank: exit ${crc} (0 pass, 1 a copy inside a stage, 2 no answer)"
+               note "${res}" "N V-Q5c copy check, 1 rank: exit ${crc} (0 = no fault-sized host-device copy inside a stage, 1 = there is one, 2 = no answer)"
+               echo "INFO N V-Q5c 1 rank: $(grep -a '^NVTX ranges' "${REP}_check.txt") (the plan expects g_copy = stage_total)" | tee -a "${SUMMARY}"
+               echo "INFO N V-Q5c 1 rank: $(grep -a '^Verdict counts' "${REP}_check.txt")" | tee -a "${SUMMARY}"
             else
                echo "INFO N V-Q5c copy report, np ${np} rank ${r}: exit ${crc} (not a gate)" | tee -a "${SUMMARY}"
             fi
@@ -220,6 +251,24 @@ EOF
       done
    fi
    part_done N
+fi
+
+# G: the cycle gate with the stage operators
+if want G; then
+   for np in ${RANKS}; do
+      QD_OPERATORS="${QD_OPERATORS}" FIXED_DT="${FIXED_DT}" MPIRUN="ibrun -o 0" MPIRUN_NP=-n PCG_FIXED_TOL=1e-12 \
+         SWITCH_TOL="${SWITCH_TOL}" tests/ucerf3d/test_qd_pcg_device.sh \
+         tests/ucerf3d/configs/T-bend_qd_pcg.toml "${OUT}/G_np${np}" "${CYCLE_STEPS}" "${np}" cuda \
+         "${CYCLE_TOL}" l1_jacobi device > "${OUT}/G_np${np}.log" 2>&1; rc=$?
+      res=PASS; [ "${rc}" = 0 ] || res=FAIL
+      [ "$(grep -a -c "^ *QD stages: ${QD_OPERATORS}" "${OUT}/G_np${np}.log")" = 2 ] || res=FAIL
+      grep -a -q "^ *Device configuration: cuda" "${OUT}/G_np${np}.log" || res=FAIL
+      grep -a -q "^ *hypre: on the device" "${OUT}/G_np${np}.log" || res=FAIL
+      note "${res}" "G V-Q5 cycle (${QD_OPERATORS}), fixed steps of ${FIXED_DT} s, and switch, np ${np}: exit ${rc}"
+      grep -a -E "^   hypre: |QD stages|QD-SOLVER|PASSED|FAILED|FAIL |NOTE|back to QD|MFEM abort|ERROR" "${OUT}/G_np${np}.log" \
+         | cut -c1-300 | tee -a "${SUMMARY}"
+   done
+   part_done G
 fi
 
 echo "UCERF 3-D Q1.4d (QD stage times and copies with hypre on the GPU): ${npass} passed, ${nfail} failed;" \
