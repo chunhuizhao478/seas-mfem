@@ -93,9 +93,10 @@ run() {   # run <tag> <np> <device> <extra args...>
 # ---- 1. nsys: transfers on the GPU path (reported) ----------------------------------
 # R1 (hypre RAP, EliminateBC and AMG stay on the GPU) is settled only here:
 # a missing or failed nsys makes the job rc = 1.
-set +u   # Lmod reads unset variables
-command -v nsys > /dev/null || module load nsight-systems 2> /dev/null || true
-set -u
+# Vista has no nsight-systems module; nsys ships in the NVHPC tree that matches
+# cuda/12.8 (nvidia 25.3, Nsight Systems 2025.1.1; login-node check 2026-12-02).
+NSYS_DIR=/home1/apps/nvidia/Linux_aarch64/25.3/profilers/Nsight_Systems/bin
+command -v nsys > /dev/null || { [ -x "$NSYS_DIR/nsys" ] && export PATH="$NSYS_DIR:$PATH"; } || true
 if command -v nsys > /dev/null; then
    echo "=== nsys ($(command -v nsys)): section eta 1, 1 GPU, to 1.5 us"
    if ibrun -n 1 -o 0 nsys profile -t cuda --stats=true -o "$RUN/nsys_sec1" -f true \
@@ -106,7 +107,7 @@ if command -v nsys > /dev/null; then
       echo "  nsys FAILED: R1 not settled"; tail -20 nsys_sec1.log; rc=1
    fi
 else
-   echo "=== nsys not found (PATH, module nsight-systems): R1 not settled"; rc=1
+   echo "=== nsys not found (PATH, $NSYS_DIR): R1 not settled"; rc=1
 fi
 
 # ---- 2. whole runs: cuda1 vs cpu72 (host CPU of the GPU node) ----------------------
