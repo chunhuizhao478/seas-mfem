@@ -1,0 +1,32 @@
+/* SEAS-MFEM report PDF style (standard since 15 Oct 2026; first used in kv-damping-derivation-rev2.1). */
+@page { size: Letter; margin: 18mm; }
+body { font-family: "DejaVu Serif", Georgia, serif; font-size: 10.5pt; line-height: 1.42; color: #1a1a1a; }
+h1 { font-size: 17pt; margin: 0 0 2px; }
+.sub { color: #555; margin: 0 0 14px; font-size: 9.5pt; }
+h2 { font-size: 12.5pt; margin: 16px 0 4px; border-bottom: 1px solid #ccc; padding-bottom: 2px; break-after: avoid; }
+h3 { font-size: 11pt; margin: 12px 0 3px; break-after: avoid; }
+p, li { margin: 4px 0; }
+ol, ul { padding-left: 22px; }
+code { font-family: "DejaVu Sans Mono", monospace; font-size: 9pt; background: #f3f3f3; padding: 0 2px; }
+pre { font-family: "DejaVu Sans Mono", monospace; font-size: 8.5pt; background: #f6f6f6; border: 1px solid #e2e2e2; padding: 6px 9px; white-space: pre-wrap; break-inside: avoid; }
+table { border-collapse: collapse; margin: 6px 0; font-size: 9.5pt; break-inside: avoid; }
+th, td { border: 1px solid #bbb; padding: 3px 7px; text-align: left; }
+th { background: #f0f0f0; }
+figure { margin: 8px 0; text-align: center; break-inside: avoid; }
+figure img { max-width: 100%; }
+figcaption { font-size: 9pt; color: #444; margin-top: 3px; text-align: left; }
+/* Revision note under the title */
+.rev { font-size: 9.5pt; background: #fff8e6; border: 1px solid #ecd9a8; padding: 6px 10px; margin: 0 0 12px; }
+/* Statements: lemma, proposition, remark, key result */
+.thm { margin: 8px 0 4px; padding: 6px 10px; background: #f6f8fb; border-left: 3px solid #5a7bb5; }
+/* Proofs and worked steps */
+.proof { margin: 2px 0 10px; padding: 2px 10px 4px; border-left: 3px solid #ddd; }
+/* Motivation: why a step is taken */
+.why { margin: 6px 0 10px; padding: 4px 12px 6px; background: #fbf9f3; border-left: 3px solid #c9a227; }
+.refs { font-size: 8.5pt; color: #555; }
+/* Long aligned displays: slightly smaller so they fit the line */
+.wide .katex-display { font-size: 0.86em; overflow: visible; }
+.katex-display { margin: 6px 0; }
+.katex { font-size: 1.05em; }
+/* Colour pairs for two families of terms in one equation */
+.c1 { color: #1f4e9c; } .c2 { color: #b04a00; }
