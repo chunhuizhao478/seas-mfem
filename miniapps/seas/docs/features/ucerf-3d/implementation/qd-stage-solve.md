@@ -248,7 +248,7 @@ Names against the theory doc: `s_i` here is $\chi_i$ of (T5.4), and `ts_atol` (P
 [`StateFromTS_` · `qd_phase.hpp:2117`](../../../../cycle/qd_phase.hpp#L2117) · called from the post-step callback right after `PcgAfterStep_` ([`StateFromTS_` · `qd_phase.hpp:2252`](../../../../cycle/qd_phase.hpp#L2252))
 
 - Copies the accepted slip and state from PETSc's TS solution into the host copy of the state, before the monitor writes station rows, snapshots or checkpoints. It returns at once unless `Device::Allows(DEVICE_MASK)` holds and the device memory type is `DEVICE` or `MANAGED`, so it does nothing on the host and on the debug device.
-- **Why** (read from the code, consistent with the rows; not yet confirmed by a rerun): during the TS solve PETSc advances the state on the device, while the host copy that the monitor reads stays stale. Horizon job 115873 (0f766ea4) wrote the $t = 0$ slip and state in every row, next to correct slip rate and traction (Q1.5c).
+- **Why:** during the TS solve PETSc advances the state on the device, while the host copy that the monitor reads stays stale (read from the code). Horizon job 115873 (0f766ea4) wrote the $t = 0$ slip and state in every row, next to correct slip rate and traction. Confirmed by the rerun with this function: Horizon job 116949 (28b6f40e), slip and state match MUMPS in every row (1 GPU: slip within 7.0e-13, state identical; the largest measure of any field, 3.7e-11, is the slip rate).
 - **In:** the TS. **Out:** the host copy of the state is the valid copy (a later device read sends the same values back).
 
 ```text
@@ -270,17 +270,17 @@ copy U's values to h (skip if they share memory)
 | U-Q4 | checkpoint restart, 1 rank | global and checkpoint files byte-identical; PCG lines of steps 4 to 6 identical | Q1.3 review |
 | U-Q5 | GPU (hypre on device) against host | Horizon job 113841: 39 pass, 0 fail (cycle gate 1e-10 on 20 fixed steps) | `ucerf-3d/q1-4c-job-113841/README.md` |
 | V-Q5t | time of one stage, T-bend, 1 GPU | 23.2 ms (solve 97.8 %); 4 host ranks 516 ms | job 115315, `ucerf-3d/q1-4d-job-115315/README.md` |
-| S-Q1 | 50 QD steps of 3D BP5 1000 m, PCG against MUMPS | cloud $p=1$, 4 ranks: 6.5e-11 at tol 1e-12 (gate 1e-8). Vista 1187633, $p=1$, 576 ranks: PASS, 1.02e-10. Horizon 115873, 1 and 4 GPUs: FAIL, slip $= 0$ and state at its $t=0$ value in every output row (slip rate, traction within 3e-11); 3.10 is the suspected fix (cause read from the code), not yet rerun. $p=2$: the MUMPS reference aborts at fixed step 0.01 s on both clusters (non-finite $V$ at step 4) | Q1.5 review; `ucerf-3d/q1-5-jobs-1187633-115873/README.md` (jobs at 0f766ea4) |
+| S-Q1 | 50 QD steps of 3D BP5 1000 m, PCG against MUMPS | cloud $p=1$, 4 ranks: 6.5e-11 at tol 1e-12 (gate 1e-8). Vista 1187633 (0f766ea4), $p=1$, 576 ranks: PASS, 1.02e-10. Horizon 115873 (0f766ea4): FAIL, slip and state of $t=0$ in every output row. Horizon 116949 (28b6f40e), GPU, `l1_jacobi`: $p=1$ PASS on 1 GPU (3.67e-11; 21.0 iterations, 0.046 s per solve) and 4 GPUs (3.44e-11; 0.078 s); $p=2$ 5-step smoke PASS on 1 GPU (2.54e-12; 94.2 iterations, 0.76 s per solve); $p=2$ 50 steps not run yet (needs its own job) | Q1.5 review; `ucerf-3d/q1-5-jobs-1187633-115873/README.md`; `ucerf-3d/q1-5-job-116949/README.md` |
 
-The S-Q1 fixed step is set from the adaptive run since 28b6f40e: `FIXED_DT=auto` takes `FIXED_DT_FACTOR` (0.5) times the smallest step the adaptive MUMPS run took, replacing the fixed 0.01 s, after which the $p=2$ MUMPS reference blew up (suspected: step too large at $p=2$; not measured) ([`FIXED_DT` · `test_qd_pcg_bp5.sh:190`](../../../../tests/ucerf3d/test_qd_pcg_bp5.sh#L190)). Not yet run on a cluster.
+The S-Q1 fixed step is set from the adaptive run since 28b6f40e: `FIXED_DT=auto` takes `FIXED_DT_FACTOR` (0.5) times the smallest step the adaptive MUMPS run took ([`FIXED_DT` · `test_qd_pcg_bp5.sh:190`](../../../../tests/ucerf3d/test_qd_pcg_bp5.sh#L190)). Measured in job 116949: at $p=2$ the adaptive run rejects 0.01 s and takes 2.623e-3 s first, so the old fixed 0.01 s was about 4 times too large; with 1.31e-3 s both $p=2$ MUMPS references finish. At $p=1$ the rule gives 2.81e-3 s.
 
 Paths are under `/mnt/project-files/`. Test sources: `miniapps/seas/tests/ucerf3d/` (`make -f tests/ucerf3d/ucerf3d.mk test-qd-pcg`, `test-qd-guess`, `test-qd-tol`).
 
 ## 5. Open points
 
 - **Constant $C$ of the tolerance rule.** The rule assumes $C = 100$. Measured traction error / tol: `amg` up to 31; `aux_h1` with the default CPU smoother 56 at tol 1e-10 but 137 (shear) and 164 (normal) at 1e-12 (Q1.1 review); `aux_h1` + `l1_jacobi` 330 to 543 on GPU and 354 to 530 on the host (job 113841). So $C = 100$ fails for `aux_h1` + `l1_jacobi` (the GPU choice, since l1 Gauss-Seidel is refused there) already at tol 1e-10, and for `aux_h1` with the CPU smoother at 1e-12. Not yet changed.
-- **2 and 4 GPUs slower than 1** on the T-bend mesh (40 ms against 23 ms per stage). GPU-aware MPI was off; the cause is not measured.
-- **Station rows on a CUDA GPU:** Horizon job 115873 (0f766ea4) wrote the slip and state of $t = 0$ in every station and profile row. Q1.5c (3.10) copies the accepted state to the host before the monitor; this fix is not verified until the Horizon S-Q1 job is run again.
+- **2 and 4 GPUs slower than 1** on the T-bend mesh (40 ms against 23 ms per stage), and per solve on 3D BP5 at $p=1$ with 4 GPUs (0.078 against 0.046 s, job 116949; the whole fixed run was still shorter on 4 GPUs, 43 s against 61 s). GPU-aware MPI was off; the cause is not measured.
+- **$p=2$ iterations on the GPU:** 94 per solve with `l1_jacobi` against 21 at $p=1$ (job 116949). Not yet compared with the CPU smoother at $p=2$; the Vista S-Q1 job gives that.
 - **`ts_atol` mixes units.** The integrator applies one absolute tolerance to slip (m) and to $\psi$ (dimensionless). The rule (T5.7) inherits that. Noted while writing this doc; not discussed before.
 - **Sensitivity bound (T5.4) assumes $x \gg 1$** in the friction law. True in every run so far by a wide margin, but not checked in the code.
 

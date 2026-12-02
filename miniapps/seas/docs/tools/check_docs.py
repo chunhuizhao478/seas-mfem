@@ -45,10 +45,10 @@ import re
 import subprocess
 import sys
 
-LINK = re.compile(r"\[(?P<text>[^\]]*)\]\((?P<target>[^)\s#:]+)#L(?P<line>\d+)\)")
+LINK = re.compile(r"\[(?P<text>[^\[\]]*)\]\((?P<target>[^)\s#:]+)#L(?P<line>\d+)\)")
 TICK = re.compile(r"`([^`]+)`")
 LABEL = re.compile(r"^(?P<name>[\w./-]+\.\w+):(?P<line>\d+)$")
-ANYLINK = re.compile(r"!?\[[^\]]*\]\((?P<target>[^)\s]+)\)")
+ANYLINK = re.compile(r"!?\[[^\[\]]*\]\((?P<target>[^)\s]+)\)")
 WT = "WORKTREE"
 LOOSE = re.compile(r"`[\w./-]+\.(?:hpp|cpp|inl|h|py|sh|sbatch|toml):\d+`")
 SRC_EXT = (".hpp", ".cpp", ".inl", ".h", ".py", ".sh", ".sbatch", ".toml")
@@ -120,10 +120,11 @@ def main():
     docs_dir = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
     files = a.files or sorted(
         os.path.join(d, f) for d, _, fs in os.walk(docs_dir) for f in fs
-        if f.endswith(".md") and "_templates" not in d)
+        if f.endswith(".md") and "_templates" not in d
+        and "node_modules" not in d.split(os.sep))   # npm packages of tools/report-pdf
     if a.all_at_rev:
         files = [f for f in git(repo, "ls-tree", "-r", "--name-only", rev, a.docs_at).stdout.split()
-                 if f.endswith(".md") and "/_templates/" not in f]
+                 if f.endswith(".md") and "/_templates/" not in f and "/node_modules/" not in f]
     fails = 0
     cited = {}   # repo path of code -> set of repo paths of docs
     for doc in files:

@@ -60,6 +60,7 @@ miniapps/seas/docs/tools/build_pdf.sh miniapps/seas/docs/features/ucerf-3d/imple
 - Code links in the PDF are pinned to the commit it is built from (`CODE_SHA`, default HEAD; the build refuses uncommitted changes unless `CODE_SHA` is set). The subtitle prints that commit.
 - Needs pandoc and node. `REPORT_PDF` points at the report-pdf template folder (build.js, style.css; `npm install` once). `CHROME` points at a Chrome binary when not in the cloud container.
 - PDFs are build products and are not committed (`.gitignore`).
+- On a noexec mount (such as `/mnt/project-files`) run the tools as `bash build_pdf.sh` and `python3 check_docs.py`. When committing them, keep them executable: `git add --chmod=+x miniapps/seas/docs/tools/build_pdf.sh miniapps/seas/docs/tools/check_docs.py`.
 
 ## Check docs against code
 
