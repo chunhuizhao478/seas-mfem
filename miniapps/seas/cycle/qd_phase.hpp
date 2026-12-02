@@ -2112,7 +2112,25 @@ private:
       // in an Nsight Systems trace its copies are counted as output
       // (jobs/vista/g4_trace_check.py).  No effect without a profiler.
       NvtxRange nvtx_monitor("seas:monitor_output");
-      if (monitor_ && !monitor_(step, t))
+      // Plan Q1.5, for a device whose PETSc vectors are host vectors (the
+      // debug device; PetscParVector::SetVecType_ makes a device vector only
+      // for the DEVICE and MANAGED memory types): during TSSolve PETSc holds
+      // the host memory of state_ and advances it in every step without
+      // mfem's knowledge.  The monitor's rows read state_ in a device kernel
+      // (FillStationFields -> RecomputeSlipRate), which leaves a device copy
+      // marked valid and, on the debug device, the host memory protected:
+      // PETSc's next access stops the run.  So state_ is declared host-only
+      // (the device copy invalid) before the monitor, and again after it,
+      // before PETSc goes on.  With a PETSc device vector (CUDA, HIP) PETSc
+      // may hold mfem's device memory instead (PetscParVector::PlaceMemory),
+      // and nothing is changed here.
+      const MemoryType dev_mt = Device::GetDeviceMemoryType();
+      const bool petsc_host_vec = Device::Allows(Backend::DEVICE_MASK) &&
+                                  dev_mt != MemoryType::DEVICE && dev_mt != MemoryType::MANAGED;
+      if (petsc_host_vec) { state_.HostReadWrite(); }
+      const bool go = !monitor_ || monitor_(step, t);
+      if (petsc_host_vec) { state_.HostReadWrite(); }
+      if (!go)
       {
          stopped_ = true;
          return false;
