@@ -16,11 +16,15 @@ slip s of the hanging wall relative to the footwall.
 | `receivers.py` | Step 3 | `read_tsurf` (CFM GoCAD .ts, optional datum conversion `src_crs`); `read_fault_sections_xml` (UCERF3 `fault_sections.xml`) and `read_sections` (.xml or .geojson); `read_fault_geojson` (OpenSHA section GeoJSON, e.g. UCERF3/NSHM23); `tsurf_patches` (one patch per CFM triangle, rake from the nearest section surface); `section_patches` (planar rectangles); `select` (radius and slip-rate rule) |
 | `c1_check.py` | C1 gates | runs the gates on real files and prints one table; `--mechanisms` (no finite-fault model) builds one Wells & Coppersmith (1994) rectangle per nodal plane of every ComCat mechanism product, plus `--plane s/d/r` extras |
 
-## Format facts not checked against real files yet
+## Format facts and the real-file check
 
 The cloud container cannot reach USGS, Zenodo or SRCMOD (proxy 403, 29 Nov 2026). The readers follow
 the layouts in their docstrings and are tested on synthetic files written by `tests/fixtures.py`.
-The real-file check is `c1_check.py` on the Mac:
+The real-file check is `c1_check.py` on the Mac. It passed every gate at a7b91696 on 29 Nov 2026 for
+Ridgecrest (ci38457511, USGS .param and .fsp) and Manhattan Beach (ci41581136, 8 mechanism planes),
+with CFM 7.0 and UCERF3 FM3.1 fault_sections.xml (record:
+`/mnt/project-files/coulomb-stress/c1-review/c1-mac-gates-2026-11-29.md`; docs:
+`miniapps/seas/docs/features/coulomb-stress/`). The points below are how each format fact is checked:
 
 - **Subfault reference point** (centre or top centre) in `.param` and `.fsp`: detected per segment from the
   segment's top depth; if it cannot be detected the reader stops and asks for `ref_point=`.
