@@ -111,9 +111,20 @@ if [ "${PART}" != run ]; then
    echo "BUILD: seas_fd_cycle_driver at ${SHA}"
    if [ "${PART}" = build ]; then
       # the launcher line of the runs (the Vista twins use a bare ibrun)
-      nl=$(ibrun -n "${SLURM_NTASKS}" hostname 2> "${OUT}/launch_check.err" | grep -c .)
-      echo "LAUNCH: ibrun -n ${SLURM_NTASKS} hostname printed ${nl} lines"
-      [ "${nl}" = "${SLURM_NTASKS}" ] || { echo "LAUNCH: FAIL"; tail -5 "${OUT}/launch_check.err"; exit 1; }
+      # ibrun writes lines of its own ("TACC:  Starting up job ...") into
+      # the output (job 1187475: 148 lines for 144 ranks, stderr empty; 4
+      # such lines, the last one after NUL bytes, are in a run log of job
+      # 1171078): they are shown and not counted.  Counted are the lines
+      # that are a host name; the hosts must be the nodes of the job.
+      ibrun -n "${SLURM_NTASKS}" hostname > "${OUT}/launch_check.out" 2> "${OUT}/launch_check.err"
+      lrc=$?
+      tr -d '\000' < "${OUT}/launch_check.out" | grep -a -v -E '^[A-Za-z0-9][A-Za-z0-9.-]*$' | grep -a . | sed 's/^/LAUNCH: not a host line: /'
+      nl=$(tr -d '\000' < "${OUT}/launch_check.out" | grep -a -c -E '^[A-Za-z0-9][A-Za-z0-9.-]*$')
+      nh=$(tr -d '\000' < "${OUT}/launch_check.out" | grep -a -E '^[A-Za-z0-9][A-Za-z0-9.-]*$' | sort -u | grep -c .)
+      echo "LAUNCH: ibrun -n ${SLURM_NTASKS} hostname: exit ${lrc}, ${nl} host lines, ${nh} host(s) (job: ${SLURM_NTASKS} ranks, ${SLURM_NNODES} node(s))"
+      { [ ${lrc} -eq 0 ] && [ "${nl}" = "${SLURM_NTASKS}" ] && [ "${nh}" = "${SLURM_NNODES}" ]; } \
+         || { echo "LAUNCH: FAIL"; tail -5 "${OUT}/launch_check.err"; exit 1; }
+      echo "LAUNCH: ok"
       exit 0
    fi
 else

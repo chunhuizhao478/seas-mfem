@@ -138,8 +138,8 @@ run () {   # NAME (ref_fixed ...) NP [driver options]
       --max-steps "$STEPS" "$@" > "$d/run.log" 2>&1 && rc=0 || rc=$?
    echo "   $name: exit $rc in $(( $(date +%s) - t )) s ($np rank(s))"
    if [ "$rc" != 0 ]; then tail -20 "$d/run.log"; echo "FAILED: S-Q1: the run $name"; exit 1; fi
-   grep -hE "^ *QD stages: |^Device configuration|^hypre: " "$d/run.log" | sed 's/^/      /'
-   grep -hF "[QD-SOLVER]" "$d/run.log" | cut -c1-400 | sed 's/^/      /' || true
+   grep -a -hE "^ *QD stages: |^Device configuration|^hypre: " "$d/run.log" | sed 's/^/      /'
+   grep -a -hF "[QD-SOLVER]" "$d/run.log" | cut -c1-400 | sed 's/^/      /' || true
 }
 ref () {   # fixed|adaptive: the MUMPS run, or the one of REF_DIR
    local name=ref_$1
@@ -156,7 +156,7 @@ ref () {   # fixed|adaptive: the MUMPS run, or the one of REF_DIR
 }
 pcg_totals () {   # run.log: solves, iterations per solve, seconds per solve
    # "[QD-PCG] step N: S solves, I iterations (..), T s per solve (rank 0), .."
-   grep -F "[QD-PCG] step" "$1" | awk -v what="$2" '
+   grep -a -F "[QD-PCG] step" "$1" | awk -v what="$2" '
       { for (i = 1; i <= NF; i++) {
            if ($i == "solves,") s = $(i - 1)
            if ($i == "iterations") it = $(i - 1)
