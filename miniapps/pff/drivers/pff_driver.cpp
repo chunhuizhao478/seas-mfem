@@ -71,8 +71,11 @@
 #include "../solver/central_difference.hpp"
 #include "../solver/cfl.hpp"
 #include "../domain/qs_damage_operator.hpp"
+#include "../domain/device_damage_operator.hpp"
+#include "../domain/damage_step_kernels.hpp"
 #include "../solver/bound_constrained_qp.hpp"
 #include "../phasefield/initial_damage.hpp"
+#include "../io/damage_dump.hpp"
 #include "../multiphysics/poroelastic/pore_pressure_operator.hpp"
 
 #include <algorithm>
@@ -168,6 +171,9 @@ int main(int argc, char *argv[])
    int pv_interval = 0;
    const char *parts_dir = "";
    const char *device_config = "cpu";
+   const char *damage_assembly_override = "";
+   int dump_step = -1;
+   const char *damage_input = "";
    OptionsParser args(argc, argv);
    args.AddOption(&config_file, "-c", "--config", "Case TOML file.");
    args.AddOption(&output_override, "-o", "--output-dir", "Override [output] directory.");
@@ -183,6 +189,12 @@ int main(int argc, char *argv[])
                   "Read the [mesh] file as per-rank parts written by pff_partition (one per MPI rank).");
    args.AddOption(&device_config, "-d", "--device",
                   "MFEM device: cpu, cuda, debug (host memory mirrored and protected: faults on missed syncs).");
+   args.AddOption(&damage_assembly_override, "-da", "--damage-assembly",
+                  "Override [damage_solver] assembly: auto, host or device.");
+   args.AddOption(&dump_step, "-dds", "--dump-damage-step",
+                  "Write the damage problem of this step and its solution to <output>/damage_dump (G2 gate).");
+   args.AddOption(&damage_input, "-ddi", "--damage-input",
+                  "Solve the damage problem dumped in this directory once and exit (G2 gate).");
    args.Parse();
    if (!args.Good() || std::string(config_file).empty())
    {
@@ -199,6 +211,12 @@ int main(int argc, char *argv[])
    if (std::string(mass_override) == "consistent") { c.consistent_mass = true; }
    else if (std::string(mass_override) == "lumped") { c.consistent_mass = false; }
    else { MFEM_VERIFY(std::string(mass_override).empty(), "-mass must be consistent or lumped"); }
+   if (std::string(damage_assembly_override).size())
+   {
+      c.damage_assembly = damage_assembly_override;
+      MFEM_VERIFY(c.damage_assembly == "auto" || c.damage_assembly == "host" ||
+                  c.damage_assembly == "device", "-da must be auto, host or device");
+   }
 
    const bool hydromech = c.model == CaseModel::Hydromech;
    MFEM_VERIFY(!hydromech || (c.zeta_pulse == 0.0 && c.zeta_quench == 0.0),
@@ -353,6 +371,15 @@ int main(int argc, char *argv[])
    ParGridFunction Dgf(&Lfes);
    Dgf = 0.0;
    std::unique_ptr<QsDamageOperator> damage;
+   // Phase G2: [damage_solver] assembly = "device" runs the damage step with
+   // DeviceDamageOperator, BoundConstrainedQP::SolveDevice and the kernels of
+   // damage_step_kernels.hpp; "host" runs the C2 code unchanged; "auto" picks
+   // device when a device backend is active.
+   const bool dev_damage = !frozen_damage &&
+                           (c.damage_assembly == "device" ||
+                            (c.damage_assembly == "auto" && Device::Allows(Backend::DEVICE_MASK)));
+   std::unique_ptr<DeviceDamageOperator> ddamage;
+   Vector dact, dwork;   // device step work vectors
    BoundConstrainedQP qp;
    qp.rel_tol = c.damage_rel_tol;
    qp.max_it = c.damage_max_it;
@@ -365,9 +392,16 @@ int main(int argc, char *argv[])
    std::unique_ptr<HypreParMatrix> Mcons;
    Vector node_r(D.Size());   // distance of each node from the pulse center in the xy plane
    long damage_solves = 0, damage_qp_its = 0;
+   std::vector<Coord3> dof_xyz, centroids;   // G2 dump/input only
+   const std::string dump_dir = c.output_dir + "/damage_dump";
    if (!frozen_damage)
    {
-      damage.reset(new QsDamageOperator(Sfes, c.pf, &dir));
+      if (dev_damage)
+      {
+         ddamage.reset(new DeviceDamageOperator(Sfes, c.pf, dir));
+         for (Vector *v : {&dact, &dwork}) { v->SetSize(D.Size()); v->UseDevice(true); }
+      }
+      else { damage.reset(new QsDamageOperator(Sfes, c.pf, &dir)); }
       SeedInitialDamage(Sfes, c.initial_damage, seed);
       ParLinearForm one(&Sfes);
       ConstantCoefficient onec(1.0);
@@ -388,12 +422,26 @@ int main(int argc, char *argv[])
       FunctionCoefficient rf([&ctr](const Vector &x) { return std::hypot(x(0) - ctr[0], x(1) - ctr[1]); });
       rg.ProjectCoefficient(rf);
       rg.GetTrueDofs(node_r);
+      if (dev_damage)
+      {
+         for (Vector *v : {&seed, &lo, &hi, &rd, &dx, &node_r, static_cast<Vector *>(&Dgf)})
+         {
+            v->UseDevice(true);
+         }
+      }
+      if (dump_step >= 0 || std::string(damage_input).size())
+      {
+         TrueDofCoordinates(Sfes, dof_xyz);
+         ElementCentroids(pmesh, centroids);
+      }
       if (Mpi::Root())
       {
          mfem::out << "  damage: " << (c.pf.crack.model == CrackModel::AT1 ? "AT1" : "AT2")
                    << ", Gc = " << c.pf.Gc << " J/m^2, l = " << c.pf.l << " m, kappa = "
                    << c.pf.DiffusionCoefficient() << ", onset psi+ = "
-                   << c.pf.OnsetDrivingEnergy() << " J/m^3\n";
+                   << c.pf.OnsetDrivingEnergy() << " J/m^3\n"
+                   << "  damage step: " << (dev_damage ? "device (G2 kernels)" : "host (C2)")
+                   << " ([damage_solver] assembly = " << c.damage_assembly << ")\n";
       }
    }
    // Hydromech state: pore pressure (true dofs), drained dofs, history at the points.
@@ -540,16 +588,18 @@ int main(int argc, char *argv[])
                   "pff_driver: [confinement] initial_state = 'static' is wired for hydromech only");
    }
    // Crack energy Gc/(c0 l) int alpha(d) + 1/2 d . kappa K d of the damage d.
+   Vector Kd_ce(D.Size()), Md_ce(D.Size());   // crack_energy work (persistent)
+   if (dev_damage) { Kd_ce.UseDevice(true); Md_ce.UseDevice(true); m_lump.UseDevice(true); }
    auto crack_energy = [&](const Vector &d)
    {
       if (frozen_damage) { return 0.0; }
-      Vector Kd(d.Size());
-      damage->DiffusionMatrix().Mult(d, Kd);
+      Vector &Kd = Kd_ce;
+      (dev_damage ? ddamage->DiffusionMatrix() : damage->DiffusionMatrix()).Mult(d, Kd);
       real_t a = 0.0;
       if (c.pf.crack.model == CrackModel::AT1) { a = InnerProduct(comm, m_lump, d); }
       else
       {
-         Vector Md(d.Size());
+         Vector &Md = Md_ce;
          Mcons->Mult(d, Md);
          a = InnerProduct(comm, d, Md);
       }
@@ -558,6 +608,7 @@ int main(int argc, char *argv[])
    // Largest xy distance from the pulse center of a node with d >= thr, minus r_hole (0 if none).
    auto extent = [&](const Vector &d, real_t thr)
    {
+      if (dev_damage) { return ExtentDevice(comm, d, node_r, thr, c.r_hole, dwork); }
       real_t loc = 0.0, glob = 0.0;
       for (int i = 0; i < d.Size(); i++) { if (d(i) >= thr) { loc = std::max(loc, node_r(i) - c.r_hole); } }
       MPI_Allreduce(&loc, &glob, 1, MPITypeMap<real_t>::mpi_type, MPI_MAX, comm);
@@ -628,6 +679,122 @@ int main(int argc, char *argv[])
       return std::min(ev, c.end_time);
    };
 
+   // G2 gate reports: the residual at the current dx in rd and its inactive norm.
+   auto exit_residual = [&]()
+   {
+      if (dev_damage) { ddamage->Residual(dx, Dgf, rd); }
+      else { damage->Residual(dx, Dgf, rd); }
+      dx.HostRead(); rd.HostRead(); lo.HostRead(); hi.HostRead();
+      return InactiveResidualNorm(comm, dx, rd, lo, hi);
+   };
+   // One damage solve from lo, dx = start point and Dgf (the C2 block, phase
+   // G2: also for --damage-input); returns the QP iterates (0: skipped).
+   auto solve_damage = [&](long step_n, real_t t_now, bool dump) -> int
+   {
+      int its = 0;
+      bool assembled = false;
+      if (damage_abs_tol < 0.0)
+      {
+         if (dev_damage) { ddamage->Assemble(Dgf); }
+         else { damage->Assemble(Dgf); }
+         assembled = true;
+         Vector diag;
+         (dev_damage ? ddamage->A() : damage->A()).GetDiag(diag);
+         real_t loc = diag.Normlinf(), glob = 0.0;
+         MPI_Allreduce(&loc, &glob, 1, MPITypeMap<real_t>::mpi_type, MPI_MAX, comm);
+         damage_abs_tol = fracture_nl_abs_tol * glob;
+         if (Mpi::Root())
+         {
+            mfem::out << "  damage automatic scaling factor 1/max A_ii = " << 1.0 / glob
+                      << ", absolute tolerance on |r| = " << damage_abs_tol << "\n";
+         }
+      }
+      if (dump)
+      {
+         WriteDamageDump(dump_dir, comm, step_n, t_now, damage_abs_tol, dof_xyz, lo, dx,
+                         centroids, Dgf);
+      }
+      real_t rI0 = 0.0;
+      if (dev_damage)
+      {
+         ddamage->Residual(dx, Dgf, rd);
+         rI0 = InactiveResidualNormDevice(comm, dx, rd, lo, hi, dact, dwork);
+      }
+      else
+      {
+         damage->Residual(dx, Dgf, rd);
+         rI0 = InactiveResidualNorm(comm, dx, rd, lo, hi);
+      }
+      if (rI0 > damage_abs_tol)
+      {
+         if (!assembled)
+         {
+            if (dev_damage) { ddamage->Assemble(Dgf); }
+            else { damage->Assemble(Dgf); }
+         }
+         qp.abs_tol = damage_abs_tol;
+         BoundConstrainedQP::Stats st;
+         const bool qp_ok = dev_damage
+                            ? qp.SolveDevice(ddamage->A(), ddamage->b(), lo, hi, dx, st)
+                            : qp.Solve(damage->A(), damage->b(), lo, hi, dx, st);
+         // Print the iteration history of a failed solve and of a slow one
+         // (>= 20 iterates; production steps take <= 7), so a stall can be
+         // diagnosed from the log (Vista 1173071, step 29783: cap of 50 hit).
+         if ((!qp_ok || st.iterations >= 20) && Mpi::Root())
+         {
+            mfem::out << "  damage QP " << (qp_ok ? "slow" : "FAILED") << " at step " << step_n
+                      << " (t = " << t_now << "), " << st.iterations
+                      << " its: it |r_I| active set_changes step cg_its\n";
+            for (size_t k = 0; k < st.history.size(); k++)
+            {
+               const auto &h = st.history[k];
+               mfem::out << "    " << k << " " << h.r << " " << h.active << " "
+                         << h.set_changes << " " << h.step << " " << h.cg_its << "\n";
+            }
+            mfem::out << std::flush;
+         }
+         if (!qp_ok)
+         {
+            MFEM_ABORT("step " << step_n << " (t = " << t_now << "): damage QP did not converge, |r_I| = "
+                       << st.r << " (|r_I,0| = " << st.r0 << ")");
+         }
+         its = std::max(st.iterations, 1);
+         damage_solves++;
+         damage_qp_its += st.iterations;
+      }
+      if (dump)
+      {
+         const real_t rI = exit_residual();
+         WriteDamageResult(dump_dir, comm, dof_xyz, dx, rd, lo, hi);
+         if (Mpi::Root())
+         {
+            mfem::out << "damage-dump: step " << step_n << " (t = " << t_now << "), " << its
+                      << " QP iterates, |r_I| at exit " << rI << ", abs_tol " << damage_abs_tol
+                      << "; written to " << dump_dir << "\n";
+         }
+      }
+      return its;
+   };
+   if (std::string(damage_input).size())
+   {
+      // G2 per-solve gate: solve one dumped damage problem and exit.
+      MFEM_VERIFY(!frozen_damage, "--damage-input needs damage (no -fd)");
+      long dstep = 0;
+      double dt_in = 0.0;
+      damage_abs_tol = ReadDamageDump(damage_input, dof_xyz, lo, dx, centroids, Dgf, dstep, dt_in);
+      const int its = solve_damage(dstep, dt_in, false);
+      const std::string rdir = c.output_dir + "/damage_solve";
+      const real_t rI = exit_residual();
+      WriteDamageResult(rdir, comm, dof_xyz, dx, rd, lo, hi);
+      if (Mpi::Root())
+      {
+         mfem::out << "damage-input: step " << dstep << " (t = " << dt_in << ") solved with "
+                   << (dev_damage ? "device" : "host") << " damage step, " << its
+                   << " QP iterates, |r_I| at exit " << rI << ", abs_tol " << damage_abs_tol
+                   << "; d written to " << rdir << "\n";
+      }
+      return 0;
+   }
    const long pcg_its0 = op.ConsistentMassIterations();   // excludes the power iterations
    tic_toc.Clear();
    tic_toc.Start();
@@ -683,9 +850,10 @@ int main(int argc, char *argv[])
       if (!frozen_damage)
       {
          op.Force().ElementActiveEnergy(S.u, psi_el);
-         psi_el.HostRead();
+         if (!dev_damage || hydromech) { psi_el.HostRead(); }
          if (hydromech)
          {
+            Dgf.HostReadWrite();   // host writes below: refresh and own the host copy
             // H at the quadrature points with p^{n+1} there; its element mean drives d
             // (psi+ is the element value: constant on P1 simplices)
             ParGridFunction pg(&Sfes);
@@ -709,60 +877,15 @@ int main(int argc, char *argv[])
                Dgf(e) = c.pf.DrivingFrom(sum / vol);
             }
          }
+         else if (dev_damage) { DrivingFromElements(c.pf, psi_el, Dgf); }
          else
          {
             for (int e = 0; e < pmesh.GetNE(); e++) { Dgf(e) = c.pf.DrivingFrom(psi_el(e)); }
          }
-         for (int i = 0; i < D.Size(); i++) { lo(i) = std::max(D(i), seed(i)); }
+         if (dev_damage) { MaxOf(D, seed, lo); }
+         else { for (int i = 0; i < D.Size(); i++) { lo(i) = std::max(D(i), seed(i)); } }
          dx = lo;   // the projected start point d_old (SNESVI projects onto the bounds)
-         bool assembled = false;
-         if (damage_abs_tol < 0.0)
-         {
-            damage->Assemble(Dgf);
-            assembled = true;
-            Vector diag;
-            damage->A().GetDiag(diag);
-            real_t loc = diag.Normlinf(), glob = 0.0;
-            MPI_Allreduce(&loc, &glob, 1, MPITypeMap<real_t>::mpi_type, MPI_MAX, comm);
-            damage_abs_tol = fracture_nl_abs_tol * glob;
-            if (Mpi::Root())
-            {
-               mfem::out << "  damage automatic scaling factor 1/max A_ii = " << 1.0 / glob
-                         << ", absolute tolerance on |r| = " << damage_abs_tol << "\n";
-            }
-         }
-         damage->Residual(dx, Dgf, rd);
-         if (InactiveResidualNorm(comm, dx, rd, lo, hi) > damage_abs_tol)
-         {
-            if (!assembled) { damage->Assemble(Dgf); }
-            qp.abs_tol = damage_abs_tol;
-            BoundConstrainedQP::Stats st;
-            const bool qp_ok = qp.Solve(damage->A(), damage->b(), lo, hi, dx, st);
-            // Print the iteration history of a failed solve and of a slow one
-            // (>= 20 iterates; production steps take <= 7), so a stall can be
-            // diagnosed from the log (Vista 1173071, step 29783: cap of 50 hit).
-            if ((!qp_ok || st.iterations >= 20) && Mpi::Root())
-            {
-               mfem::out << "  damage QP " << (qp_ok ? "slow" : "FAILED") << " at step " << step_n
-                         << " (t = " << S.t << "), " << st.iterations
-                         << " its: it |r_I| active set_changes step cg_its\n";
-               for (size_t k = 0; k < st.history.size(); k++)
-               {
-                  const auto &h = st.history[k];
-                  mfem::out << "    " << k << " " << h.r << " " << h.active << " "
-                            << h.set_changes << " " << h.step << " " << h.cg_its << "\n";
-               }
-               mfem::out << std::flush;
-            }
-            if (!qp_ok)
-            {
-               MFEM_ABORT("step " << step_n << " (t = " << S.t << "): damage QP did not converge, |r_I| = "
-                          << st.r << " (|r_I,0| = " << st.r0 << ")");
-            }
-            qp_its_step = std::max(st.iterations, 1);
-            damage_solves++;
-            damage_qp_its += st.iterations;
-         }
+         qp_its_step = solve_damage(step_n, S.t, step_n == dump_step);
          D = dx;
       }
       if (step_n >= 1)

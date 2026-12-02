@@ -22,7 +22,8 @@
 //   [time]         end_time or num_pulses, cfl, dt_max, dt_quiet, mass ("consistent"
 //                  default, MOOSE ADInertialForce; or "lumped")
 //   [coupling]     scheme, max_passes, tolerance
-//   [damage_solver] rel_tol, abs_tol (x max A_ii), max_it, print_level of the damage QP
+//   [damage_solver] rel_tol, abs_tol (x max A_ii), max_it, print_level of the damage QP;
+//                   assembly = auto | host | device (phase G2)
 //   [poro]         Biot/porosity/permeability parameters (hydromech only),
 //                  drained_pressure = "zero" | "pulse" (value on [boundaries]
 //                  drained), preconditioner = "amg" | "jacobi"
@@ -122,6 +123,11 @@ struct CaseConfig
    real_t damage_abs_tol = 1e-10;
    int damage_max_it = 50;
    int damage_print_level = 0;
+   /// [damage_solver] assembly: "host" (QsDamageOperator + BoundConstrainedQP::Solve,
+   /// the C2 code), "device" (DeviceDamageOperator + SolveDevice, phase G2), or
+   /// "auto" (default): device when a device backend is active (-d cuda, -d debug),
+   /// host otherwise, so CPU runs keep the C2 path.
+   std::string damage_assembly = "auto";
 
    // [poro]
    PoroDamageParams poro;

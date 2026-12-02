@@ -59,6 +59,13 @@ static void TestDamageSolver()
    try { CaseConfigParser::ParseString(ss.str() + "max_iter = 3\n"); }
    catch (const std::exception &) { threw = true; }
    TEST_ASSERT(threw, "unknown [damage_solver] key refused");
+   TEST_ASSERT(d.damage_assembly == "auto", "[damage_solver] assembly defaults to auto");
+   const CaseConfig g = CaseConfigParser::ParseString(ss.str() + "assembly = \"device\"\n");
+   TEST_ASSERT(g.damage_assembly == "device", "[damage_solver] assembly = device read");
+   threw = false;
+   try { CaseConfigParser::ParseString(ss.str() + "assembly = \"gpu\"\n"); }
+   catch (const std::exception &) { threw = true; }
+   TEST_ASSERT(threw, "[damage_solver] assembly other than auto/host/device refused");
 }
 
 static void TestCmame()

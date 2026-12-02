@@ -195,11 +195,16 @@ private:
       if (data.contains("damage_solver"))
       {
          const auto &t = data.at("damage_solver");
-         Check(t, "damage_solver", {"rel_tol", "abs_tol", "max_it", "print_level"});
+         Check(t, "damage_solver", {"rel_tol", "abs_tol", "max_it", "print_level", "assembly"});
          c.damage_rel_tol = Real(t, "rel_tol", 1e-8);
          c.damage_abs_tol = Real(t, "abs_tol", 1e-10);
          c.damage_max_it = Int(t, "max_it", 50);
          c.damage_print_level = Int(t, "print_level", 0);
+         c.damage_assembly = Str(t, "assembly", "auto");
+         if (c.damage_assembly != "auto" && c.damage_assembly != "host" && c.damage_assembly != "device")
+         {
+            throw std::invalid_argument("[damage_solver] assembly must be auto, host or device");
+         }
          if (c.damage_rel_tol <= 0.0 || c.damage_abs_tol <= 0.0 || c.damage_max_it < 1)
          {
             throw std::invalid_argument("[damage_solver] rel_tol, abs_tol must be > 0 and max_it >= 1");

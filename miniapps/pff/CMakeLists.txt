@@ -22,7 +22,9 @@ set(PFF_UNIT_TESTS
     test_config
     test_explicit_operator
     test_damage_step
-    test_pore_pressure)
+    test_pore_pressure
+    test_bound_constrained_qp
+    test_device_damage)
 
 foreach(test ${PFF_UNIT_TESTS})
   add_mfem_miniapp(pff_${test}
