@@ -2098,6 +2098,49 @@ private:
       return *nt;
    }
 
+   /// Plan Q1.5c, with a PETSc device vector (CUDA, HIP): the accepted state
+   /// of the explicit TS into the host copy of state_, before the monitor.
+   /// During TSSolve PETSc holds the memory of state_
+   /// (PetscODESolver::Run -> PetscParVector::PlaceMemory: mfem's device
+   /// memory when it is valid, else the host memory with PETSc's own device
+   /// copy) and advances it on the device, while mfem still takes the host
+   /// copy of state_ for valid.  The monitor's rows, snapshots and
+   /// checkpoints read state_ on the host: Horizon job 115873 (0f766ea4)
+   /// wrote the slip and the state of t = 0 in every station and profile
+   /// row, next to a right slip rate and traction (those read state_ in a
+   /// device kernel).  VecGetArrayRead gives PETSc's current values on the
+   /// host in both cases; they become the valid copy of state_ (HostWrite:
+   /// a later device read of state_ sends the same values back).  Nothing
+   /// is done without a device, and nothing with a PETSc host vector (the
+   /// debug device: CallMonitor_ below).  The copy counts as output in a
+   /// trace (the range of CallMonitor_).
+   PetscErrorCode StateFromTS_(TS ts)
+   {
+      PetscFunctionBeginUser;
+      const MemoryType dev_mt = Device::GetDeviceMemoryType();
+      if (!Device::Allows(Backend::DEVICE_MASK) ||
+          (dev_mt != MemoryType::DEVICE && dev_mt != MemoryType::MANAGED))
+      {
+         PetscFunctionReturn(PETSC_SUCCESS);
+      }
+      NvtxRange nvtx_monitor("seas:monitor_output");
+      Vec U;
+      PetscCall(TSGetSolution(ts, &U));
+      PetscInt n = 0;
+      PetscCall(VecGetLocalSize(U, &n));
+      MFEM_VERIFY(static_cast<int>(n) == state_.Size(), "QDPhase: TS solution of " << n
+                  << " entries, state of " << state_.Size());
+      const PetscScalar *a = nullptr;
+      PetscCall(VecGetArrayRead(U, &a));
+      real_t *h = state_.HostWrite();
+      if (h != reinterpret_cast<const real_t *>(a))
+      {
+         std::copy(a, a + n, h);
+      }
+      PetscCall(VecRestoreArrayRead(U, &a));
+      PetscFunctionReturn(PETSC_SUCCESS);
+   }
+
    /// The monitor at one step; false: stop there.  The skipped step (a
    /// restart's or a re-entry's) counts as `true`.
    bool CallMonitor_(int step, real_t t)
@@ -2206,6 +2249,7 @@ private:
       PetscReal dt_next = 0.0;
       PetscCall(TSGetTimeStep(ts, &dt_next));
       self->PcgAfterStep_(static_cast<long>(step), static_cast<real_t>(dt_next));
+      PetscCall(self->StateFromTS_(ts));
       if (!self->CallMonitor_(static_cast<int>(step), static_cast<real_t>(t)))
       {
          PetscCall(TSSetConvergedReason(ts, TS_CONVERGED_USER));

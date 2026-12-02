@@ -38,7 +38,10 @@
 # Usage (from miniapps/seas, after make -f cycle/cycle.mk seas_fd_cycle_driver):
 #   tests/ucerf3d/test_qd_pcg_bp5.sh [WORKDIR] [ORDER=1] [NP=4] [STEPS=50]
 # Environment:
-#   FIXED_DT=0.01  TOL=1e-8  PCG_TOL=1e-12  PRECOND=aux_h1  GUESS=projection
+#   FIXED_DT=auto  (the fixed step in s; auto: FIXED_DT_FACTOR (0.5) times
+#                   the smallest step taken by the adaptive MUMPS run, which
+#                   is then run first, also with ADAPTIVE=0)
+#   TOL=1e-8  PCG_TOL=1e-12  PRECOND=aux_h1  GUESS=projection
 #   (cloud, p = 1, 4 ranks, 50 steps: largest measure 6.5e-11 at 1e-12 and
 #    1.1e-8 at 1e-10, both the largest slip rate)
 #   SMOOTHER=      (empty: the deck default; on a GPU: l1_jacobi)
@@ -60,7 +63,8 @@ WORK=${1:-/tmp/seas_test_qd_pcg_bp5}
 ORDER=${2:-1}
 NP=${3:-4}
 STEPS=${4:-50}
-FIXED_DT=${FIXED_DT:-0.01}
+FIXED_DT=${FIXED_DT:-auto}
+FIXED_DT_FACTOR=${FIXED_DT_FACTOR:-0.5}
 TOL=${TOL:-1e-8}
 PCG_TOL=${PCG_TOL:-1e-12}
 PRECOND=${PRECOND:-aux_h1}
@@ -96,33 +100,39 @@ PCG_KEYS="solver = \"pcg\"\\npcg_rel_tol = $PCG_TOL\\npcg_preconditioner = \"$PR
 [ -z "$SMOOTHER" ] || PCG_KEYS="$PCG_KEYS\\npcg_smoother = \"$SMOOTHER\""
 sed -E "s/^solver *= *\"mumps\".*\$/$PCG_KEYS/" "$WORK/ref_adaptive.toml" > "$WORK/pcg_adaptive.toml"
 [ -z "$DEVICE" ] || sed -i -E 's/^\[cycle\]$/[cycle]\ndevice_step = true/' "$WORK/pcg_adaptive.toml"
-# fixed steps of both
-for k in ref pcg; do
-   sed -E -e "s#^petsc_options *=.*#petsc_options = \"$WORK/petsc_fixed.cfg\"#" \
-          -e "s/^dt_initial *=.*/dt_initial = $FIXED_DT/" "$WORK/${k}_adaptive.toml" > "$WORK/${k}_fixed.toml"
-done
 # every edit took
+check_decks () {   # deck names
+   local f d
+   for f in "$@"; do
+      d="$WORK/$f.toml"
+      grep -q '^\[cycle\.qd\.green\]' "$d" && ok=0
+      grep -q "^order = $ORDER\$" "$d" || ok=0
+      grep -q "^prefix = \"$PREFIX\"\$" "$d" || ok=0
+      grep -q '^operators *= *"matrix"' "$d" || ok=0
+      grep -q '^switching *= *false' "$d" || ok=0
+      case "$f" in
+         ref_*) grep -q '^solver *= *"mumps"' "$d" || ok=0 ;;
+         pcg_*) grep -q '^solver = "pcg"$' "$d" && grep -q "^pcg_rel_tol = $PCG_TOL\$" "$d" || ok=0
+                [ -z "$SMOOTHER" ] || grep -q "^pcg_smoother = \"$SMOOTHER\"\$" "$d" || ok=0
+                [ -z "$DEVICE" ] || grep -q '^device_step = true$' "$d" || ok=0 ;;
+      esac
+      case "$f" in
+         *_fixed) grep -q "^petsc_options = \"$WORK/petsc_fixed.cfg\"\$" "$d" \
+                     && grep -q "^dt_initial = $FIXED_DT\$" "$d" || ok=0 ;;
+      esac
+   done
+   [ "$ok" = 1 ] || { echo "FAILED: could not derive the decks from $SRC"; exit 1; }
+}
 ok=1
-for f in ref_adaptive ref_fixed pcg_adaptive pcg_fixed; do
-   d="$WORK/$f.toml"
-   grep -q '^\[cycle\.qd\.green\]' "$d" && ok=0
-   grep -q "^order = $ORDER\$" "$d" || ok=0
-   grep -q "^prefix = \"$PREFIX\"\$" "$d" || ok=0
-   grep -q '^operators *= *"matrix"' "$d" || ok=0
-   grep -q '^switching *= *false' "$d" || ok=0
-done
-grep -q '^solver *= *"mumps"' "$WORK/ref_fixed.toml" || ok=0
-for f in pcg_adaptive pcg_fixed; do
-   d="$WORK/$f.toml"
-   grep -q '^solver = "pcg"$' "$d" && grep -q "^pcg_rel_tol = $PCG_TOL\$" "$d" || ok=0
-   [ -z "$SMOOTHER" ] || grep -q "^pcg_smoother = \"$SMOOTHER\"\$" "$d" || ok=0
-   [ -z "$DEVICE" ] || grep -q '^device_step = true$' "$d" || ok=0
-done
-for f in ref_fixed pcg_fixed; do
-   d="$WORK/$f.toml"
-   grep -q "^petsc_options = \"$WORK/petsc_fixed.cfg\"\$" "$d" && grep -q "^dt_initial = $FIXED_DT\$" "$d" || ok=0
-done
-[ "$ok" = 1 ] || { echo "FAILED: could not derive the decks from $SRC"; exit 1; }
+check_decks ref_adaptive pcg_adaptive
+fixed_decks () {   # the fixed steps of both, of FIXED_DT
+   local k
+   for k in ref pcg; do
+      sed -E -e "s#^petsc_options *=.*#petsc_options = \"$WORK/petsc_fixed.cfg\"#" \
+             -e "s/^dt_initial *=.*/dt_initial = $FIXED_DT/" "$WORK/${k}_adaptive.toml" > "$WORK/${k}_fixed.toml"
+   done
+   check_decks ref_fixed pcg_fixed
+}
 
 DEVOPT=""
 [ -z "$DEVICE" ] || DEVOPT="--device $DEVICE --hypre $HYPRE"
@@ -168,6 +178,31 @@ pcg_totals () {   # run.log: solves, iterations per solve, seconds per solve
 
 echo "S-Q1: BP5 1000 m, p = $ORDER, $NP rank(s) (MUMPS: ${REF_DIR:-$REF_NP rank(s)}), $STEPS steps; pcg: $PRECOND, guess $GUESS, rel_tol $PCG_TOL${SMOOTHER:+, smoother $SMOOTHER}${DEVICE:+, --device $DEVICE --hypre $HYPRE}"
 
+# ---- The fixed step ----
+# FIXED_DT = auto: FIXED_DT_FACTOR times the smallest step that the adaptive
+# MUMPS run took.  The steps taken are the differences of the times of rows
+# of its step table with consecutive step numbers (the table's time is in
+# years; its dt column is the proposal for the next step, not a step taken,
+# and a quiet run prints only every 10th row).  A set number does not carry
+# over: 0.01 s, near the adaptive steps at p = 1, made the MUMPS run at
+# p = 2 grow without bound in 4 steps (Vista job 1187633, Horizon 115873).
+REFADAPT=""
+if [ "$FIXED_DT" = auto ]; then
+   ref adaptive; REFADAPT="$REFRUN"
+   YR=31557600   # the driver's year, checked on the next line
+   grep -q -E 'seconds_per_year *= *365\.25 *\* *24\.0 *\* *3600\.0 *;' config/bp5_params.hpp \
+      || { echo "FAILED: config/bp5_params.hpp: seconds_per_year is not 365.25 * 24.0 * 3600.0"; exit 1; }
+   FIXED_DT=$( { grep -a -E '^ +[0-9]+ +[0-9.]+e[+-][0-9]+ +[0-9.]+e[+-][0-9]+ +[0-9.]+e[+-][0-9]+ ' "$REFADAPT/run.log" || true; } \
+              | awk -v f="$FIXED_DT_FACTOR" -v yr="$YR" '
+                   { if (have && $1 == s0 + 1) { d = ($2 - t0) * yr; if (d > 0 && (!n || d < m)) m = d; n++ }
+                     s0 = $1; t0 = $2; have = 1 }
+                   END { if (n > 0 && m > 0) printf "%.2e %.3e %d", f * m, m, n }')
+   [ -n "$FIXED_DT" ] || { echo "FAILED: no two consecutive rows in the step table of $REFADAPT/run.log"; exit 1; }
+   echo "   S-Q1 fixed step: ${FIXED_DT%% *} s = $FIXED_DT_FACTOR x the smallest step taken by the adaptive MUMPS run ($(echo "$FIXED_DT" | cut -d' ' -f2) s, of $(echo "$FIXED_DT" | cut -d' ' -f3) steps seen)"
+   FIXED_DT=${FIXED_DT%% *}
+fi
+fixed_decks
+
 # ---- Gate: fixed steps ----
 ref fixed
 # shellcheck disable=SC2086
@@ -212,7 +247,7 @@ done
 
 # ---- Report: adaptive steps ----
 if [ "$ADAPTIVE" = 1 ]; then
-   ref adaptive
+   if [ -n "$REFADAPT" ]; then REFRUN="$REFADAPT"; else ref adaptive; fi
    # shellcheck disable=SC2086
    run pcg_adaptive "$NP" $DEVOPT
    pcg_totals "$WORK/pcg_adaptive/run.log" "adaptive steps"

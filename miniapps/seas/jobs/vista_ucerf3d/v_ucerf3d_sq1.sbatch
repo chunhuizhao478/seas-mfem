@@ -36,7 +36,8 @@
 #   2. (run, all) tests/ucerf3d/test_qd_pcg_bp5.sh (the decks it derives
 #      from config/fd_cycle/bp5_qd_p2_1800yr.toml are kept in the output
 #      folder):
-#        gate    STEPS (50) fixed steps of FIXED_DT (0.01 s), the fault
+#        gate    STEPS (50) fixed steps of FIXED_DT (auto: half
+#                the smallest step taken by the adaptive MUMPS run), the fault
 #                fields (stations, profiles, largest slip rate; each vector
 #                against the size of the vector,
 #                tests/ucerf3d/sq1_compare.py) within TOL (1e-8) of the
@@ -141,7 +142,7 @@ PARTS="${PARTS:-P1 S2 P2}"
 NP="${NP:-${SLURM_NTASKS}}"
 STEPS="${STEPS:-50}"
 SMOKE_STEPS="${SMOKE_STEPS:-5}"
-FIXED_DT="${FIXED_DT:-0.01}"
+FIXED_DT="${FIXED_DT:-auto}"
 TOL="${TOL:-1e-8}"
 PCG_TOL="${PCG_TOL:-1e-12}"
 REPORT_TOLS="${REPORT_TOLS-1e-10}"
@@ -183,7 +184,7 @@ sq1 () {   # LABEL ORDER NP STEPS ADAPTIVE WORK [REF_DIR]: one call of the test,
       [ "${k}" = adaptive ] && [ "${adaptive}" != 1 ] && continue
       grep -a -q "^ *QD stages: matrix" "${work}/pcg_${k}/run.log" 2>/dev/null || res=FAIL
    done
-   note "${res}" "${label} S-Q1 p = ${order}, ${np} ranks, ${steps} fixed steps of ${FIXED_DT} s, pcg_rel_tol ${PCG_TOL}, bound ${TOL}: exit ${rc}"
+   note "${res}" "${label} S-Q1 p = ${order}, ${np} ranks, ${steps} fixed steps (FIXED_DT ${FIXED_DT}), pcg_rel_tol ${PCG_TOL}, bound ${TOL}: exit ${rc}"
    grep -a -E "^S-Q1|^   (ref|pcg)_|largest measure|^ +(hypre: |Device configuration|QD stages)|QD-SOLVER|S-Q1 |FAIL |PASSED|FAILED|      (mumps|pcg) |MFEM abort|ERROR" "${work}.log" \
       | cut -c1-300 | tee -a "${SUMMARY}"
 }

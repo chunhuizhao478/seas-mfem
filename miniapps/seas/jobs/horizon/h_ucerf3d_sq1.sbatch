@@ -18,7 +18,8 @@
 #
 # Each part calls tests/ucerf3d/test_qd_pcg_bp5.sh (the decks it derives
 # from config/fd_cycle/bp5_qd_p2_1800yr.toml are kept in the output folder):
-#   gate    STEPS (50) fixed steps of FIXED_DT (0.01 s), the fault fields
+#   gate    STEPS (50) fixed steps of FIXED_DT (auto: half the
+#           smallest step taken by the adaptive MUMPS run), the fault fields
 #           (stations, profiles, largest slip rate; each vector against the
 #           size of the vector, tests/ucerf3d/sq1_compare.py) within TOL
 #           (1e-8) of the MUMPS run, at pcg_rel_tol = PCG_TOL (1e-12)
@@ -43,16 +44,18 @@
 # A PCG run passes only if its log shows "QD stages: matrix", "Device
 # configuration: cuda" and "hypre: on the device".
 #
-# Time: p = 1 measured in the cloud container only (4 ranks, CPU: MUMPS run
-# 250 to 280 s, PCG run 510 to 920 s); nothing on Horizon and nothing at
-# p = 2 is measured, which is what S2 is for.  Build about 2.5 min (job
-# 115315).  gpu-dev allows 2 h: if S2's estimate stops P2, P2 is a second
-# job in a queue with a longer limit (sbatch -p <queue> -t <limit>
-# --export=ALL,PARTS=P2,P2_FORCE=1; queue and limit read with sinfo then).
+# Time (job 115873, 0f766ea4): build 134 s; part P1 568 s (MUMPS run on 4
+# host ranks 121 s, PCG run on 1 GPU 60 s).  At p = 2 the MUMPS
+# factorization alone took 247 s on 4 host ranks, and part P2 makes at
+# least 2 MUMPS runs of 50 steps: P2 is not expected to fit the 2 h of
+# gpu-dev next to P1 and S2.  S2's estimate then stops it, and P2 is its own job in
+# queue gpu (limit 2 days, read with sinfo 2026-12-01):
+#   sbatch -p gpu -t <limit from S2's estimate> \
+#      --export=ALL,PARTS=P2,P2_FORCE=1 jobs/horizon/h_ucerf3d_sq1.sbatch
 # Memory: MUMPS at p = 2 (1.9 M DOFs) is not measured; at p = 1 (0.75 M
 # DOFs) 4 ranks peak near 15 GB in the cloud.  Roughly (30/12)^2 times
-# that, 75 to 100 GB, on the node's host memory: read the node's memory
-# (sinfo -o "%P %m") before the submit.
+# that, 75 to 100 GB, on the node's host memory (gpu-dev nodes: 979,676 MB,
+# sinfo 2026-12-01; the factorization at p = 2 finished in job 115873).
 # Output: $SCRATCH/ucerf3d_sq1/job<id>/.
 
 set -uo pipefail
@@ -82,7 +85,7 @@ RANKS="${RANKS:-1 4}"
 REF_NP="${REF_NP:-4}"
 STEPS="${STEPS:-50}"
 SMOKE_STEPS="${SMOKE_STEPS:-5}"
-FIXED_DT="${FIXED_DT:-0.01}"
+FIXED_DT="${FIXED_DT:-auto}"
 TOL="${TOL:-1e-8}"
 PCG_TOL="${PCG_TOL:-1e-12}"
 REPORT_TOLS="${REPORT_TOLS-1e-10}"
@@ -163,7 +166,7 @@ sq1 () {   # LABEL ORDER NP STEPS ADAPTIVE WORK [REF_DIR]: one call of the test,
       grep -a -q "^Device configuration: cuda" "${l}" 2>/dev/null || res=FAIL
       grep -a -q "^hypre: on the device" "${l}" 2>/dev/null || res=FAIL
    done
-   note "${res}" "${label} S-Q1 p = ${order}, ${np} GPU(s), ${steps} fixed steps of ${FIXED_DT} s, pcg_rel_tol ${PCG_TOL}, bound ${TOL}: exit ${rc}"
+   note "${res}" "${label} S-Q1 p = ${order}, ${np} GPU(s), ${steps} fixed steps (FIXED_DT ${FIXED_DT}), pcg_rel_tol ${PCG_TOL}, bound ${TOL}: exit ${rc}"
    grep -a -E "^S-Q1|^   (ref|pcg)_|largest measure|^ +(hypre: |Device configuration|QD stages)|QD-SOLVER|S-Q1 |FAIL |PASSED|FAILED|      (mumps|pcg) |MFEM abort|ERROR" "${work}.log" \
       | cut -c1-300 | tee -a "${SUMMARY}"
 }
