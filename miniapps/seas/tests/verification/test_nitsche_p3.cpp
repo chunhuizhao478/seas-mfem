@@ -52,6 +52,10 @@
 
 #include <chrono>
 #include <sys/resource.h>
+#ifdef __linux__
+#include <sched.h>
+#endif
+#include <algorithm>
 #include <functional>
 #include <cmath>
 #include <cstring>
@@ -1014,12 +1018,15 @@ static void BenchStepMF(int p, int n, int steps, real_t cfl, bool optin)
    tm.ResetStageParts();
    MPI_Barrier(comm);
    t0 = Now();
+   std::vector<double> step_sec(steps);   // this rank's wall time of each step
    for (int s = 0; s < steps; s++)
    {
       dts = dt;
+      const double ts = Now();
       tm.Start(StageTimers::DynStep);
       ode.Step(U, V, t, dts);
       tm.Stop(StageTimers::DynStep);
+      step_sec[s] = Now() - ts;
    }
    if (Device::IsEnabled()) { MFEM_DEVICE_SYNC; }
    double t_loop = Now() - t0;
@@ -1032,6 +1039,70 @@ static void BenchStepMF(int p, int n, int steps, real_t cfl, bool optin)
                          StageTimers::DynMassInverse, StageTimers::DynAcceleration};
    double sec[4];
    for (int i = 0; i < 4; i++) { sec[i] = tm.Seconds(parts[i]); }
+   // where the time of a rank goes (per step): the smallest, the mean and
+   // the largest over the ranks, and the rank of the largest.  The halo wait
+   // (MPI_Waitall of the face-neighbour exchange) is inside the stiffness.
+   // The wait also holds the time a rank waits for a slow neighbour, so the
+   // fourth row is the rank's own work in the stiffness: stiffness - halo wait.
+   const int dparts[3] = {StageTimers::DynStep, StageTimers::DynStiffness, StageTimers::DynHaloWait};
+   double dmin[4], dsum[4];
+   struct { double v; int r; } dloc[4], dmax[4];
+   for (int i = 0; i < 4; i++)
+   {
+      const double v = i < 3 ? tm.Seconds(dparts[i])
+                       : tm.Seconds(StageTimers::DynStiffness) - tm.Seconds(StageTimers::DynHaloWait);
+      dmin[i] = dsum[i] = dloc[i].v = v / steps;
+      dloc[i].r = g_rank;
+   }
+   MPI_Allreduce(MPI_IN_PLACE, dmin, 4, MPI_DOUBLE, MPI_MIN, comm);
+   MPI_Allreduce(MPI_IN_PLACE, dsum, 4, MPI_DOUBLE, MPI_SUM, comm);
+   MPI_Allreduce(dloc, dmax, 4, MPI_DOUBLE_INT, MPI_MAXLOC, comm);
+   // the elements and the face-neighbour ranks of a rank: smallest and largest
+   // over the ranks, and those of the four ranks named above
+   int load[2] = {pm.GetNE(), pm.GetNFaceNeighbors()};
+   int load_min[2] = {load[0], load[1]}, load_max[2] = {load[0], load[1]};
+   MPI_Allreduce(MPI_IN_PLACE, load_min, 2, MPI_INT, MPI_MIN, comm);
+   MPI_Allreduce(MPI_IN_PLACE, load_max, 2, MPI_INT, MPI_MAX, comm);
+   int load_of[4][2];
+   for (int i = 0; i < 4; i++)
+   {
+      for (int j = 0; j < 2; j++)
+      {
+         load_of[i][j] = (dmax[i].r == g_rank) ? load[j] : 0;
+      }
+   }
+   MPI_Allreduce(MPI_IN_PLACE, load_of, 8, MPI_INT, MPI_MAX, comm);
+   // the steps one by one: per step the largest over the ranks
+   MPI_Allreduce(MPI_IN_PLACE, step_sec.data(), steps, MPI_DOUBLE, MPI_MAX, comm);
+   std::vector<double> sorted(step_sec);
+   std::sort(sorted.begin(), sorted.end());
+   // an empty collective, to see what the ranks cost with no work between
+   const int nbar = 200;
+   MPI_Barrier(comm);
+   double t_bar = Now();
+   for (int i = 0; i < nbar; i++) { MPI_Barrier(comm); }
+   t_bar = (Now() - t_bar) / nbar;
+   MPI_Allreduce(MPI_IN_PLACE, &t_bar, 1, MPI_DOUBLE, MPI_MAX, comm);
+   // where the ranks sit: the cores each may run on, and the distinct cores in use
+   int aff[2] = {-1, -1};   // {cores this rank may run on, core it is on now}
+#ifdef __linux__
+   cpu_set_t cs;
+   CPU_ZERO(&cs);
+   if (sched_getaffinity(0, sizeof(cs), &cs) == 0) { aff[0] = CPU_COUNT(&cs); }
+   aff[1] = sched_getcpu();
+#endif
+   int aff_min = aff[0], aff_max = aff[0], distinct = 0;
+   MPI_Allreduce(MPI_IN_PLACE, &aff_min, 1, MPI_INT, MPI_MIN, comm);
+   MPI_Allreduce(MPI_IN_PLACE, &aff_max, 1, MPI_INT, MPI_MAX, comm);
+   {
+      std::vector<int> cores(nranks, -1);
+      MPI_Gather(&aff[1], 1, MPI_INT, cores.data(), 1, MPI_INT, 0, comm);
+      if (g_rank == 0)
+      {
+         std::sort(cores.begin(), cores.end());
+         distinct = static_cast<int>(std::unique(cores.begin(), cores.end()) - cores.begin());
+      }
+   }
    MPI_Allreduce(MPI_IN_PLACE, sec, 4, MPI_DOUBLE, MPI_MAX, comm);
    // host memory: the peak resident set, summed over the ranks
    struct rusage ru;
@@ -1069,7 +1140,20 @@ static void BenchStepMF(int p, int n, int steps, real_t cfl, bool optin)
                 << "\n  matrix-free " << (op.MatrixFreeActive() ? "on" : "off") << ", device step "
                 << (op.DeviceStepActive() ? "on" : "off") << ", team batch " << op.MatrixFreeTeamBatch()
                 << ", reference mass inverse " << (op.ReferenceMassInverse() ? "on" : "off")
-                << "; |U| " << n0 << " -> " << n1 << "\n" << std::flush;
+                << "; |U| " << n0 << " -> " << n1 << "\n";
+      const char *dn[4] = {"step", "stiffness", "halo wait", "stiffness less halo wait"};
+      for (int i = 0; i < 4; i++)
+      {
+         std::cout << "  over ranks, " << dn[i] << ": min " << dmin[i] << " s, mean " << dsum[i] / nranks
+                   << " s, max " << dmax[i].v << " s (rank " << dmax[i].r << ": " << load_of[i][0]
+                   << " elements, " << load_of[i][1] << " neighbour ranks)\n";
+      }
+      std::cout << "  over ranks, elements " << load_min[0] << " to " << load_max[0] << ", neighbour ranks "
+                << load_min[1] << " to " << load_max[1] << "\n";
+      std::cout << "  over steps (largest rank of each step): min " << sorted.front() << " s, median "
+                << sorted[steps / 2] << " s, max " << sorted.back() << " s; empty MPI_Barrier "
+                << t_bar << " s\n  ranks: cores a rank may run on " << aff_min << " to " << aff_max
+                << ", distinct cores in use " << distinct << " of " << nranks << " ranks\n" << std::flush;
    }
    TEST_ASSERT(op.MatrixFreeActive() && std::isfinite(n1) && n1 < 2.0 * n0 && n1 > 0.0,
                "bench step p=" << p << ": matrix-free on, field bounded after " << steps + 1 << " steps");
