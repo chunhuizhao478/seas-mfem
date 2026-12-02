@@ -1,0 +1,3 @@
+# PDFs are built from the Markdown (tools/build_pdf.sh) and not committed
+*.pdf
+tools/report-pdf/node_modules/
