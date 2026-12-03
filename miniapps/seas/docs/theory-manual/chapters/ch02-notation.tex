@@ -1,0 +1,740 @@
+\chapter{Notation and conventions}
+\label{ch:notation}
+
+\describes{all four commits of \cref{tab:plan}; the symbols are the same in
+each}
+
+This chapter fixes the meaning of every symbol in the manual. It is written
+to be read once from start to finish and then used as a reference. The
+sections follow the order in which the objects appear in the model: the
+domain and the fault (\cref{sec:not-domain}), the sides and the jump across
+the fault (\cref{sec:not-sides}), the fault frame (\cref{sec:not-frame}), the
+fields and the material (\cref{sec:not-fields}), the fault kinematics and
+tractions with their signs (\cref{sec:not-kin,sec:not-signs}), friction
+(\cref{sec:not-friction}), the discretisation in space and time
+(\cref{sec:not-dg,sec:not-time}), and the symbols that only the extensions
+use (\cref{sec:not-ext}). \Cref{sec:not-map} then lists every symbol that an
+earlier note or the code writes differently, and the few overlaps the
+manual keeps on purpose.
+
+\section{Rules for symbols}
+\label{sec:not-rules}
+
+The tables below give, for each symbol, its unit and its name in the code.
+A code name is an identifier or a deck key as it appears in the source; a
+dash means the code has no single name for it.
+
+\begin{itemize}
+\item \textbf{One meaning per symbol.} A letter, with its subscripts and
+  accents, means one thing in the whole manual. The exceptions are listed,
+  with their reasons, in \cref{tab:not-kept}.
+\item \textbf{Fonts carry the kind of object.}
+  \begin{itemize}
+  \item Fields, i.e.\ functions of position and time, are bold italic:
+    $\bu$, $\bsig$, $\bV$.
+  \item Scalars are italic: $\rho$, $V$, $\psi$.
+  \item The elasticity tensor is blackboard bold: $\CC$.
+  \item Algebraic vectors and matrices (coefficient vectors of the
+    discretisation and the matrices acting on them) are upright sans-serif:
+    $\vU$, $\mK$, $\mBG$. So $\bu$ is the displacement field and $\vU$ its
+    vector of degrees of freedom.
+  \end{itemize}
+\item \textbf{Magnitudes} drop the bold: $V=|\bV|$, $\tau=|\btau|$. A hat on a
+  vector is a unit vector: $\hat\bV=\bV/V$.
+\item \textbf{Units} are SI throughout (m, s, Pa, kg). A year, where a result
+  is quoted in years, is $365.25$ days.
+\item \textbf{Indices.} $i,l,m$ run over $1,\dots,\ndim$ for Cartesian
+  components and use the summation convention; Greek letters are
+  \emph{not} used as indices, because $\alpha$ and $\beta$ are physical
+  coefficients (\cref{sec:not-ext}). A fault point is indexed by $j$ when a
+  law is written point by point; a fault segment by a superscript in
+  parentheses, $\Gf^{(q)}$; a time level is a superscript, $t^{n}$; a
+  Runge--Kutta stage is a subscript in brackets, $Y_{(r)}$. The imaginary
+  unit is upright, $\mathrm i$.
+\item \textbf{Where symbols are defined.} Every symbol used in more than one
+  chapter is defined here. A symbol needed by one derivation only is defined
+  in that chapter, in a short table at its start, and may not reuse a
+  symbol of this chapter.
+\end{itemize}
+
+\section{Coordinates and the domain}
+\label{sec:not-domain}
+
+The body is $\Om\subset\mathbb{R}^{\ndim}$, with $\ndim=3$ for the 3D model
+and $\ndim=2$ for the 2.5D and plane-strain models. The Cartesian basis is
+$\be_1,\be_2,\be_3$ and a point is $\bx=x_i\be_i$.
+
+\begin{itemize}
+\item In 3D, $x_3$ points \emph{up}: the free surface is $x_3=0$ and depth is
+  $-x_3>0$. The reference vector $\upv=\be_3$ is the code's \code{up}.
+\item In 2D map view (the 2.5D model), $x_1,x_2$ are horizontal map
+  coordinates and depth has been averaged out (\cref{ch:2p5d}); the
+  reference vector is then the out-of-plane direction, again called $\upv$.
+\item For the planar SCEC benchmarks (BP5, TPV102) $x_1$ is along strike,
+  the fault is the plane $x_2=0$, and $x_3$ is up. Chapters that use one of
+  those set-ups say so.
+\end{itemize}
+
+The boundary of $\Om$ is split into parts with different conditions:
+
+\begin{center}
+\renewcommand{\arraystretch}{1.2}
+\begin{tabular}{@{}p{0.1\linewidth}p{0.42\linewidth}p{0.4\linewidth}@{}}
+\toprule
+Symbol & Part & Condition \\
+\midrule
+$\Gf$ & the fault (all fault segments; $\Gf^{(q)}$ is segment $q$) & friction, contact \\
+$\GD$ & loading walls & prescribed displacement $\bu_D(t)$ \\
+$\GN$ & free surface & zero traction \\
+$\GA$ & absorbing walls & dashpot, $\bsig\nout=-\rho\left(c_p\,\nout\otimes\nout+c_s(\vect I-\nout\otimes\nout)\right)\dot\bu$ \\
+$\Ompml$ & absorbing band inside $\Om$ (a region, not a boundary) & stretched coordinates \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+$\nout$ is the unit outward normal of whatever region is being integrated
+over; it is never the fault normal, which has its own symbol $\nhat$.
+
+\section{Sides, the fault normal, jump and average}
+\label{sec:not-sides}
+
+The fault splits the body near $\Gf$ into two sides, $\Omp$ and $\Omm$.
+\Cref{fig:not-sides} shows the convention.
+
+\begin{definition}[Fault normal and sides]
+\label{def:sides}
+$\nhat$ is the unit normal of $\Gf$ that points \emph{from $\Omp$ into
+$\Omm$}. Equivalently, $\Omp$ is the side the normal leaves and $\Omm$ the
+side it enters.
+\end{definition}
+
+\begin{definition}[Jump and average]
+For a field $w$ with one-sided values $w^{+}$ (from $\Omp$) and $w^{-}$
+(from $\Omm$) on $\Gf$,
+\begin{equation}
+  \jump{w} := w^{+}-w^{-},
+  \qquad
+  \avg{w} := \tfrac12\left(w^{+}+w^{-}\right).
+  \label{eq:not-jumpavg}
+\end{equation}
+\end{definition}
+
+The same two operators are used on every interior mesh face
+(\cref{sec:not-dg}), where $\nhat_F$ is the face's own normal and the
+$+$ side is the element it leaves.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[>=Stealth, scale=1.0]
+  % sides
+  \fill[blue!6] (-3.2,0) rectangle (3.2,1.9);
+  \fill[orange!8] (-3.2,-1.9) rectangle (3.2,0);
+  \draw[very thick] (-3.2,0) -- (3.2,0) node[right] {$\Gf$};
+  \node at (-2.3,1.4) {$\Omp$};
+  \node at (-2.3,-1.4) {$\Omm$};
+  % normal
+  \draw[->, very thick] (0,0.9) -- (0,-0.9) node[right] {$\nhat$};
+  \node[font=\footnotesize, align=left] at (1.8,1.15) {$\nhat$ leaves $\Omp$};
+  \node[font=\footnotesize, align=left] at (1.8,-1.15) {$\nhat$ enters $\Omm$};
+  % points
+  \fill (-1.0,0.18) circle (1.3pt) node[above left] {$\bu^{+}$};
+  \fill (-1.0,-0.18) circle (1.3pt) node[below left] {$\bu^{-}$};
+  % right panel: displacement of the two faces
+  \begin{scope}[xshift=7.4cm]
+    \fill[blue!6] (-2.4,0.25) rectangle (2.4,1.9);
+    \fill[orange!8] (-2.4,-1.9) rectangle (2.4,-0.25);
+    \draw[dashed] (-2.4,0) -- (2.4,0);
+    \draw[thick] (-2.4,0.25) -- (2.4,0.25);
+    \draw[thick] (-2.4,-0.25) -- (2.4,-0.25);
+    \draw[->, thick, blue!60!black] (-1.6,0.55) -- (-0.4,0.55) node[right, font=\footnotesize] {$\bu^{+}$};
+    \draw[->, thick, orange!70!black] (0.4,-0.55) -- (-0.8,-0.55) node[left, font=\footnotesize] {$\bu^{-}$};
+    \draw[<->] (1.9,0.25) -- (1.9,-0.25) node[midway, right, font=\footnotesize] {$g>0$};
+    \draw[->, very thick] (1.2,1.4) -- (1.2,0.8) node[right, font=\footnotesize] {$\nhat$};
+    \node[font=\footnotesize, align=center] at (0,-1.4) {$\jump{\bu}=\bu^{+}-\bu^{-}$: slip $\bdelta$ along $\Gf$,\\ opening $g=-\nhat\cdot\jump{\bu}$};
+  \end{scope}
+\end{tikzpicture}
+\caption{Left: the two sides and the fault normal $\nhat$, which points from
+$\Omp$ into $\Omm$. Right: the jump $\jump{\bu}$ has a tangential part, the
+slip $\bdelta$, and a normal part. Because $\Omm$ lies on the $+\nhat$ side,
+the faces separate when $\nhat\cdot\jump{\bu}<0$; the opening $g$ is
+therefore $-\nhat\cdot\jump{\bu}$ (\cref{sec:not-kin}).}
+\label{fig:not-sides}
+\end{figure}
+
+\begin{remark}[Which side is which in the code]
+The code fixes the sides with a reference normal $\nref$ (deck key
+\code{ref\_normal}): the $+$ side is the one whose element centre has the
+smaller projection on the face normal oriented with $\nref$. For BP5 and
+TPV102, $\nref=(0,-1,0)$, so $\Omp=\{x_2>0\}$, $\Omm=\{x_2<0\}$ and
+$\nhat=-\be_2$. \Cref{ch:geometry} derives the general rule, including
+curved and intersecting faults.
+\end{remark}
+
+\section{The fault frame}
+\label{sec:not-frame}
+
+At each fault point the manual uses an orthonormal frame built from $\nhat$
+and the reference vector $\upv$ (\cref{fig:not-frame}).
+
+\begin{definition}[Strike, dip and the frame in 3D]
+\begin{equation}
+  \ttwo := \frac{\upv\times\nhat}{|\upv\times\nhat|}\quad\text{(strike)},
+  \qquad
+  \tone := \ttwo\times\nhat\quad\text{(dip)},
+  \qquad
+  (\nhat,\tone,\ttwo).
+  \label{eq:not-frame}
+\end{equation}
+The frame is undefined where $\upv\times\nhat=\vect 0$, i.e.\ on a horizontal
+fault; the code stops there.
+\end{definition}
+
+The numbering follows the code and Tandem: component~1 is \emph{dip},
+component~2 is \emph{strike}. So on a vertical strike-slip fault the slip
+lives in component~2.
+
+\begin{itemize}
+\item \emph{Check on BP5.} $\nhat=-\be_2$ and $\upv=\be_3$ give
+  $\ttwo=\be_3\times(-\be_2)=\be_1$ and $\tone=\be_1\times(-\be_2)=-\be_3$.
+  So strike is $+x_1$ and dip points \emph{down}.
+\item \emph{In 2D} the code applies \eqref{eq:not-frame} to the padded
+  normal $(n_1,n_2,0)$. One tangent then lies in the plane and the other is
+  $\pm\be_3$; every projection onto that slot is exactly zero. Which slot holds the
+  in-plane tangent depends on $\upv$: with $\upv=\pm\be_3$ (map view, the
+  2.5D decks) it is $\ttwo$ (strike); with $\upv$ in the plane (a vertical
+  cross-section, e.g.\ BP3) it is $\tone$ (dip). This is the rule at \commitTwoPFiveD{}; at the trunk \commitTrunk{} the 2D
+  branch of the code always puts the tangent in slot 1. The manual writes it
+  $\hat{\vect t}$ when the slot does not matter (\cref{ch:geometry}).
+\end{itemize}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[>=Stealth, x={(1cm,0cm)}, y={(0.45cm,0.35cm)}, z={(0cm,1cm)}, scale=1.1]
+  % dipping fault plane
+  \fill[gray!15] (-2,-1.2,1.0) -- (2,-1.2,1.0) -- (2,1.2,-1.0) -- (-2,1.2,-1.0) -- cycle;
+  \draw (-2,-1.2,1.0) -- (2,-1.2,1.0) -- (2,1.2,-1.0) -- (-2,1.2,-1.0) -- cycle;
+  \node at (-2.4,1.2,-1.0) {$\Gf$};
+  % frame at the centre
+  \coordinate (O) at (0,0,0);
+  \draw[->, very thick] (O) -- (0,0.62,0.78) node[above right] {$\nhat$};
+  \draw[->, very thick, blue!60!black] (O) -- (1.3,0,0) node[right] {$\ttwo$ (strike)};
+  \draw[->, very thick, red!60!black] (O) -- (0,0.62*1.3,-0.78*1.3) node[below right] {$\tone$ (dip)};
+  % up
+  \draw[->, thick, dashed] (-3.2,-0.5,-0.5) -- (-3.2,-0.5,0.7) node[above] {$\upv$};
+  \node[font=\footnotesize, align=left] at (3.6,0,-1.3) {$\ttwo=\upv\times\nhat/|\cdot|$\\ $\tone=\ttwo\times\nhat$};
+\end{tikzpicture}
+\caption{The fault frame on a dipping fault. Strike $\ttwo$ is horizontal;
+dip $\tone$ points down the fault. Both are built from the fault normal
+$\nhat$ and the reference vector $\upv$, by \eqref{eq:not-frame}.}
+\label{fig:not-frame}
+\end{figure}
+
+\begin{definition}[Orientation sign]
+The QD operator stores, per fault degree of freedom, its own frame
+$(\nhat_{\mathrm{ker}},\hat{\vect t}_{1,\mathrm{ker}},\hat{\vect t}_{2,\mathrm{ker}})$ (the \emph{kernel
+frame}), which may point the opposite way to the oriented frame. The
+\emph{orientation sign} is
+\begin{equation}
+  \sgnf := \operatorname{sign}\left(\nhat\cdot\nhat_{\mathrm{ker}}\right)\in\{-1,+1\},
+  \label{eq:not-sf}
+\end{equation}
+and a tangential vector $\bw$ has the two kernel components
+$w_{1,\mathrm{ker}}=\sgnf\,\bw\cdot\hat{\vect t}_{1,\mathrm{ker}}$ and
+$w_{2,\mathrm{ker}}=\sgnf\,\bw\cdot\hat{\vect t}_{2,\mathrm{ker}}$. The map is exact
+because $\sgnf^{2}=1$ (\cref{ch:cycle}).
+\end{definition}
+
+\section{Fields and material}
+\label{sec:not-fields}
+
+{\small
+\renewcommand{\arraystretch}{1.18}
+\begin{longtable}{@{}p{0.14\linewidth}p{0.47\linewidth}p{0.12\linewidth}p{0.19\linewidth}@{}}
+\caption{Fields and material parameters.}\label{tab:not-fields}\\
+\toprule
+Symbol & Meaning & Unit & Code name \\
+\midrule\endfirsthead
+\toprule Symbol & Meaning & Unit & Code name \\ \midrule\endhead
+\bottomrule\endfoot
+$t$ & time & s & \code{t} \\
+$\bu$ & displacement, measured from the prestressed reference state & m & \code{U} \\
+$\dot\bu,\ \ddot\bu$ & particle velocity, acceleration & m/s, m/s$^2$ & \code{Udot}, \code{A} \\
+$\bv,\ \bw$ & test functions & -- & -- \\
+$\beps(\bu)$ & small strain, $\tfrac12(\nabla\bu+\nabla\bu^{\T})$ & -- & -- \\
+$\bsig(\bu)$ & stress change from the reference state, $\CC:\beps(\bu)$; tension positive & Pa & -- \\
+$\bsig_0$ & background (pre)stress, $\nabla\cdot\bsig_0=\vect 0$; tension positive & Pa & \code{prestress} \\
+$\CC$ & isotropic elasticity tensor, $\CC:\beps=\lambda(\operatorname{tr}\beps)\vect I+2\mu\beps$ & Pa & -- \\
+$\lambda,\ \mu$ & Lam\'e parameters ($\mu$: shear modulus) & Pa & \code{lambda}, \code{mu} \\
+$\rho$ & density & kg/m$^3$ & \code{rho} \\
+$c_p,\ c_s$ & P and S wave speeds, $c_p^2=(\lambda+2\mu)/\rho$, $c_s^2=\mu/\rho$ & m/s & \code{cp}, \code{cs} \\
+$\nu$ & Poisson's ratio, $\lambda/(2(\lambda+\mu))$ & -- & -- \\
+$Z_p,\ Z_s$ & P and S impedances, $\rho c_p$, $\rho c_s$ & Pa\,s/m & -- \\
+$\vect I$ & identity tensor & -- & -- \\
+$E_{\mathrm{kin}},\ E_{\mathrm{el}}$ & kinetic and elastic energy, $\tfrac12\int_\Om\rho|\dot\bu|^2$, $\tfrac12\int_\Om\bsig(\bu):\beps(\bu)$ & J & -- \\
+$\bu_D(t)$ & prescribed displacement on $\GD$ & m & -- \\
+\end{longtable}}
+
+The total stress is $\bsig_0+\bsig(\bu)$. Only $\bsig(\bu)$ is a function of
+the unknown; the prestress enters the fault laws through its traction
+(\cref{sec:not-signs}).
+
+\section{Fault kinematics}
+\label{sec:not-kin}
+
+The jump of the displacement across $\Gf$ is split into its tangential and
+normal parts with the projector
+\begin{equation}
+  \Ptan := \vect I-\nhat\otimes\nhat .
+  \label{eq:not-Ptan}
+\end{equation}
+
+\begin{definition}[Slip, opening and their rates]
+\begin{equation}
+  \bdelta := \Ptan\jump{\bu},
+  \qquad
+  g := -\,\nhat\cdot\jump{\bu},
+  \qquad\text{so}\qquad
+  \boxed{\ \jump{\bu}=\bdelta-g\,\nhat\ }
+  \label{eq:not-jumpsplit}
+\end{equation}
+and
+\begin{equation}
+  \bV := \dot\bdelta = \Ptan\jump{\dot\bu},\quad V:=|\bV|,
+  \qquad
+  \Vg := \dot g = -\,\nhat\cdot\jump{\dot\bu}.
+  \label{eq:not-rates}
+\end{equation}
+\end{definition}
+
+\noindent Why the minus sign in $g$:
+
+\begin{itemize}
+\item $\Omm$ lies on the $+\nhat$ side of $\Gf$ (\cref{def:sides}).
+\item The faces move apart when $\Omm$ moves further along $+\nhat$ than
+  $\Omp$, i.e.\ when $(\bu^{-}-\bu^{+})\cdot\nhat>0$.
+\item That is $-\nhat\cdot\jump{\bu}>0$. So $g>0$ is opening and $g<0$ would
+  be interpenetration.
+\item This agrees with the measured sign of the fault-opening code: a
+  prescribed jump along $+\nhat$ moves the two faces \emph{together}, which
+  is why the code embeds an opening $g$ as the jump $-g\,\nhat$.
+\end{itemize}
+
+\noindent On the trunk the fault cannot open: $g\equiv0$ and
+$\jump{\bu}=\bdelta$. The 2.5D and 3D chapters lift this restriction.
+
+\paragraph{The prescribed jump.} The Nitsche method does not take the jump
+from $\bu_h$; it carries an independent fault field, the \emph{prescribed
+jump} $\bd$ (code: \code{d}), and pulls $\jump{\bu_h}$ towards it:
+\begin{equation}
+  \bd := \bdelta-g\,\nhat,
+  \qquad
+  \jump{\bu}=\bd \ \text{ for the exact solution.}
+  \label{eq:not-d}
+\end{equation}
+$\bd$ is part of the fault state, together with the state variable $\psi$
+(\cref{sec:not-friction}).
+
+\section{Tractions and the sign conventions}
+\label{sec:not-signs}
+
+\begin{definition}[Fault traction]
+With $\nhat$ from \cref{def:sides},
+\begin{equation}
+  \bT := \bsig(\bu)\,\nhat,
+  \qquad
+  \bT_0 := \bsig_0\,\nhat,
+  \qquad
+  \bT_{\mathrm{tot}} := \bT_0+\bT .
+  \label{eq:not-T}
+\end{equation}
+Traction continuity makes $\bsig(\bu^{+})\nhat=\bsig(\bu^{-})\nhat$ for the
+exact solution, so $\bT$ has one value on $\Gf$.
+\end{definition}
+
+\begin{definition}[Normal stress and shear traction]
+\begin{equation}
+  \sn := -\,\nhat\cdot\bT_{\mathrm{tot}}\quad(\text{compression positive}),
+  \qquad
+  \btau := \Ptan\bT_{\mathrm{tot}},\quad \tau:=|\btau| .
+  \label{eq:not-sn-tau}
+\end{equation}
+The background parts are $\snz:=-\nhat\cdot\bT_0$ and $\btau_0:=\Ptan\bT_0$.
+\end{definition}
+
+The bulk stress $\bsig$ is tension positive, as in continuum mechanics; the
+fault normal stress $\sn$ is compression positive, as in friction laws. The
+minus sign in \eqref{eq:not-sn-tau} is the only place the two meet.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[>=Stealth, scale=1.15]
+  \fill[blue!6] (-4,0.12) rectangle (4,1.9);
+  \fill[orange!8] (-4,-1.9) rectangle (4,-0.12);
+  \draw[thick] (-4,0.12) -- (4,0.12);
+  \draw[thick] (-4,-0.12) -- (4,-0.12);
+  \node at (-3.5,1.5) {$\Omp$};
+  \node at (-3.5,-1.5) {$\Omm$};
+  \draw[->, very thick] (3.4,1.6) -- (3.4,0.6) node[right] {$\nhat$};
+  % slip rate: + side moves right relative to - side
+  \draw[->, ultra thick, blue!60!black] (-2.6,0.55) -- (-1.0,0.55);
+  \node[blue!60!black] at (-1.8,0.9) {$\bV$};
+  \draw[->, thick, gray] (-1.0,-0.55) -- (-2.6,-0.55);
+  \node[gray, font=\footnotesize] at (-1.8,-0.9) {($\Omm$ moves the other way)};
+  % shear traction on the + face, opposite to V
+  \draw[->, ultra thick, red!60!black] (1.4,0.35) -- (-0.1,0.35);
+  \node[red!60!black] at (0.65,0.7) {$\btau$};
+  % compression
+  \draw[->, thick] (2.4,1.4) -- (2.4,0.25);
+  \draw[->, thick] (2.4,-1.4) -- (2.4,-0.25);
+  \node[font=\footnotesize, align=left, anchor=west] at (2.55,-1.0) {$\sn>0$:\\pressed together};
+\end{tikzpicture}
+\caption{Signs at a fault point. The slip rate $\bV$ is the motion of
+$\Omp$ relative to $\Omm$. The shear traction $\btau$ acting on the $\Omp$
+face opposes it, so friction reads $\btau=-\snlaw f(V,\psi)\,\hat\bV$. The
+normal stress $\sn$ is positive in compression.}
+\label{fig:not-signs}
+\end{figure}
+
+\paragraph{Traction and slip rate are power conjugate.} \Cref{ch:continuous}
+proves (and \cref{app:derivations} repeats in full) that the rate of work
+done on the body at the fault is
+\begin{equation}
+  \mathcal P_{\Gf}=\int_{\Gf}\bT_{\mathrm{tot}}\cdot\jump{\dot\bu}\dd s
+  =\int_{\Gf}\left(\btau\cdot\bV+\sn\,\Vg\right)\dd s .
+  \label{eq:not-power}
+\end{equation}
+The second form follows from \eqref{eq:not-jumpsplit}: write
+$\bT_{\mathrm{tot}}=\btau-\sn\nhat$ and $\jump{\dot\bu}=\bV-\Vg\nhat$, then
+$\bT_{\mathrm{tot}}\cdot\jump{\dot\bu}=\btau\cdot\bV+\sn\Vg$ because
+$\btau\cdot\nhat=\bV\cdot\nhat=0$. Friction removes energy, so
+$\btau\cdot\bV\le0$, and therefore
+
+\begin{equation}
+  \boxed{\ \btau \text{ is anti-parallel to } \bV .\ }
+  \label{eq:not-antiparallel}
+\end{equation}
+
+This is not a choice: it follows from \cref{def:sides} and
+\eqref{eq:not-jumpavg}, which are tied together.
+\begin{itemize}
+\item Reversing $\nhat$ also swaps $\Omp$ and $\Omm$ (\cref{def:sides}), so
+  $\bT$ and $\jump{\dot\bu}$ both change sign and \eqref{eq:not-power} is
+  unchanged.
+\item Reversing only the jump, $w^{-}-w^{+}$, would flip $\bV$ but not
+  $\btau$; \eqref{eq:not-power} would change sign and friction would make
+  $\btau$ parallel to $\bV$. That combination is not allowed.
+\end{itemize}
+Two consequences:
+
+\begin{itemize}
+\item the prestress shear $\btau_0$ is anti-parallel to the slip it drives;
+\item in contact ($g=0$, $\sn\ge0$) or open ($\sn=0$) the normal term
+  $\sn\Vg$ in \eqref{eq:not-power} vanishes, so contact does no work.
+\end{itemize}
+
+\section{Friction and contact}
+\label{sec:not-friction}
+
+{\small
+\renewcommand{\arraystretch}{1.18}
+\begin{longtable}{@{}p{0.14\linewidth}p{0.47\linewidth}p{0.12\linewidth}p{0.19\linewidth}@{}}
+\caption{Friction, contact and fault-state symbols.}\label{tab:not-friction}\\
+\toprule
+Symbol & Meaning & Unit & Code name \\
+\midrule\endfirsthead
+\toprule Symbol & Meaning & Unit & Code name \\ \midrule\endhead
+\bottomrule\endfoot
+$f(V,\psi)$ & friction coefficient & -- & -- \\
+$a,\ b$ & direct-effect and evolution-effect parameters & -- & \code{a}, \code{b} \\
+$f_0,\ V_0$ & reference friction coefficient and slip rate & --, m/s & \code{f0}, \code{V0} \\
+$\Dc$ & characteristic (critical) slip distance & m & \code{Dc} \\
+$\psi$ & state variable in logarithmic form, $\psi=f_0+b\ln(V_0\theta/\Dc)$ & -- & \code{psi} \\
+$\theta$ & state variable in time form (used only to define $\psi$) & s & \code{theta} \\
+$\Vw$ & weakening slip rate (strong rate weakening) & m/s & \code{V\_w} \\
+$\fs,\ \fd$ & static and dynamic friction coefficients (slip weakening) & -- & \code{mu\_s}, \code{mu\_d} \\
+$c_0$ & frictional cohesion (slip weakening) & Pa & \code{cohesion} \\
+$\sn$ & normal stress on the fault, compression positive \eqref{eq:not-sn-tau} & Pa & \code{sigma\_eff}, \code{sigma\_n} \\
+$\snlaw$ & normal stress the friction law sees (e.g.\ $\max(\sn,0)$, or a regularised value) & Pa & -- \\
+$\eta$ & QD radiation damping, $\mu/(2c_s)=Z_s/2$ & Pa\,s/m & \code{eta} \\
+$\bV_{\mathrm{init}}$ & initial (background) slip rate & m/s & \code{V\_init} \\
+$\Vpl$ & plate (loading) rate & m/s & \code{Vp} \\
+\end{longtable}}
+
+The regularised rate-and-state law and the ageing law, written once here
+and derived in \cref{ch:continuous}:
+\begin{equation}
+  f(V,\psi)=a\,\operatorname{asinh}\!\left[\frac{V}{2V_0}\,e^{\psi/a}\right],
+  \qquad
+  \dot\psi=\frac{bV_0}{\Dc}\left[e^{(f_0-\psi)/b}-\frac{V}{V_0}\right].
+  \label{eq:not-rsf}
+\end{equation}
+With \eqref{eq:not-antiparallel}, the sliding condition is
+$\btau=-\snlaw\,f(V,\psi)\,\hat\bV$ in the dynamic phase and
+$\btau=-\left(\snlaw f(V,\psi)+\eta V\right)\hat\bV$ in the QD phase
+(\cref{ch:qd}). Contact, where the model allows opening, is the Signorini
+condition
+\begin{equation}
+  g\ge0,\qquad \sn\ge0,\qquad g\,\sn=0 .
+  \label{eq:not-signorini}
+\end{equation}
+
+\section{Mesh and discontinuous Galerkin symbols}
+\label{sec:not-dg}
+
+{\small
+\renewcommand{\arraystretch}{1.18}
+\begin{longtable}{@{}p{0.17\linewidth}p{0.47\linewidth}p{0.10\linewidth}p{0.18\linewidth}@{}}
+\caption{Mesh, function space and operators.}\label{tab:not-dg}\\
+\toprule
+Symbol & Meaning & Unit & Code name \\
+\midrule\endfirsthead
+\toprule Symbol & Meaning & Unit & Code name \\ \midrule\endhead
+\bottomrule\endfoot
+$\Th$ & mesh of tetrahedra (3D) or triangles (2D) & -- & \code{pmesh} \\
+$K$ & one element; $|K|$ its volume (area in 2D) & m$^{\ndim}$ & -- \\
+$F$ & one face (edge in 2D); $|F|$ its area (length) & m$^{\ndim-1}$ & -- \\
+$\FI,\FG,\FD,\FA$ & interior, fault, Dirichlet and absorbing faces & -- & -- \\
+$\nhat_F$ & unit normal of face $F$; on $\FG$ it is $\nhat$, oriented by $\nref$. The code stores the Elem1-outward unit normal \code{FaultBasisData::normal} and a flag \code{sign\_flipped}; $\nhat=-$\code{normal} where the flag is set & -- & \code{normal}, \code{sign\_flipped} \\
+$h_K$ & element size & m & -- \\
+$p$ & polynomial degree & -- & -- \\
+$\Vh$ & broken space: vector polynomials of degree $\le p$ on each $K$, no continuity between elements & -- & -- \\
+$\bu_h$ & discrete displacement, $\bu_h\in\Vh$ & m & -- \\
+$\sigF$ & Nitsche (interior) penalty on face $F$ & Pa/m & \code{sigma\_F} \\
+$\sym$ & SIPG symmetry switch; $\sym=-1$ is the symmetric form used & -- & \code{epsilon\_} \\
+$\Ah(\cdot,\cdot)$ & SIPG bilinear form (volume + interior, fault and Dirichlet faces) & -- & \code{K} \\
+$\BhG(\bd,\cdot)$ & fault lifting: the $\bd$-dependent half of the fault face terms & -- & \code{G} \\
+$\BhD(\bu_D,\cdot)$ & Dirichlet lifting & -- & -- \\
+$\bTh$ & numerical traction on a fault face, $\avg{\bsig(\bu_h)}\nhat-\sigF(\jump{\bu_h}-\bd)$ & Pa & -- \\
+$\vU,\ \vD,\ \vU_D$ & coefficient vectors of $\bu_h$, $\bd$ and $\bu_D$ & m & \code{U}, \code{d}, -- \\
+$\mM$ & mass matrix (block diagonal by element) & kg & \code{M} \\
+$\mK$ & stiffness matrix of $\Ah$ & N/m & \code{K} \\
+$\mBG,\ \mBD$ & matrices of $\BhG$ and $\BhD$ & N/m & \code{G}, -- \\
+$\mC$ & velocity damping matrix (dashpot walls, quench) & N\,s/m & \code{C} \\
+$\vF(t)$ & load vector & N & \code{F} \\
+\end{longtable}}
+
+The penalty is the per-face formula the code takes from Tandem
+(Uphoff \emph{et al.}), derived in \cref{ch:dynamic}:
+\begin{equation}
+  \sigF=\frac{\pi_K^{+}+\pi_K^{-}}{4},
+  \qquad
+  \pi_K=(\ndim+1)\,\frac{p(p+\ndim-1)}{\ndim}\,\frac{|F|}{|K|}\,
+        \frac{(\ndim\lambda+2\mu)^2}{2\mu},
+  \label{eq:not-penalty}
+\end{equation}
+times the deck's penalty factor. In \eqref{eq:not-penalty}:
+\begin{itemize}
+\item $\pi_K^{\pm}$ is evaluated with the element and the moduli $(\lambda,\mu)$
+  of each side;
+\item $p=\max(p^{+},p^{-})$, the larger degree of the two sides;
+\item on a boundary face (one side only) $\sigF=\pi_K$, with no factor
+  $\tfrac14$;
+\item the code computes $|F|/|K|$ as $\ndim\,|J_F|/|J_K|$ from the face and
+  element Jacobians, which equals $|F|/|K|$ exactly on affine (straight)
+  triangles and tetrahedra, the only elements used here.
+\end{itemize}
+The symbol $\pi_K$ is local to this formula. \Cref{fig:not-elements} shows
+$K$, $F$ and $\nhat_F$ on both element types.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[>=Stealth, scale=1.2]
+  % triangles
+  \fill[blue!6] (0,0) -- (2,0) -- (0.9,1.6) -- cycle;
+  \fill[orange!8] (2,0) -- (0.9,1.6) -- (2.8,1.5) -- cycle;
+  \draw (0,0) -- (2,0) -- (0.9,1.6) -- cycle;
+  \draw (2,0) -- (2.8,1.5) -- (0.9,1.6);
+  \draw[very thick] (2,0) -- (0.9,1.6);
+  \node at (0.95,0.55) {$K^{+}$};
+  \node at (1.95,1.05) {$K^{-}$};
+  \draw[->, thick] (1.45,0.8) -- ++(0.55,0.38) node[right, font=\footnotesize] {$\nhat_F$};
+  \node[font=\footnotesize] at (1.25,-0.35) {2D: $F$ is an edge, $|F|$ a length, $|K|$ an area};
+  % tetrahedron
+  \begin{scope}[xshift=5.2cm]
+    \coordinate (A) at (0,0); \coordinate (B) at (2.2,0.1);
+    \coordinate (C) at (1.3,0.8); \coordinate (D) at (1.0,1.9);
+    \fill[blue!6] (A) -- (B) -- (D) -- cycle;
+    \fill[gray!25] (B) -- (C) -- (D) -- cycle;
+    \draw (A) -- (B) -- (D) -- cycle;
+    \draw[dashed] (A) -- (C); \draw (B) -- (C) -- (D);
+    \node at (0.9,0.7) {$K$};
+    \node[font=\footnotesize] at (1.55,0.95) {$F$};
+    \draw[->, thick] (1.5,0.93) -- ++(0.75,0.35) node[right, font=\footnotesize] {$\nhat_F$};
+    \node[font=\footnotesize] at (1.1,-0.35) {3D: $F$ a triangle, $|F|$ an area, $|K|$ a volume};
+  \end{scope}
+\end{tikzpicture}
+\caption{The mesh objects of \cref{tab:not-dg} on a triangle pair (left) and
+a tetrahedron (right). $\nhat_F$ points from the $+$ element into the $-$
+element; on the fault it is $\nhat$.}
+\label{fig:not-elements}
+\end{figure}
+
+\section{Time stepping and the phases}
+\label{sec:not-time}
+
+{\small
+\renewcommand{\arraystretch}{1.18}
+\begin{longtable}{@{}p{0.17\linewidth}p{0.47\linewidth}p{0.10\linewidth}p{0.18\linewidth}@{}}
+\caption{Time discretisation and phase switching.}\label{tab:not-time}\\
+\toprule
+Symbol & Meaning & Unit & Code name \\
+\midrule\endfirsthead
+\toprule Symbol & Meaning & Unit & Code name \\ \midrule\endhead
+\bottomrule\endfoot
+$\dt$ & time step (both phases) & s & \code{dt} \\
+$t^{n}$, $(\cdot)^{n}$ & time level $n$ and a quantity at it & s & -- \\
+$(\cdot)^{*}$ & predicted (trial) value inside a step, e.g.\ $\bd^{*}=\bd^{n}+\tfrac{\dt}{2}\bV^{n}$ & -- & -- \\
+$\bX^{*}$ & trial shear traction: the shear traction with the fault held at $\bd^{*}$ & Pa & \code{X\_tan} \\
+$\gamma$ & coupling impedance of the dynamic friction closure, $\tfrac12\sigF\dt+\sigFKV$ & Pa\,s/m & \code{ClosureGamma} \\
+$A_{rr'},\ b_r,\ c_r$ & Butcher coefficients of a Runge--Kutta method & -- & PETSc TS \\
+$Y_{(r)}$ & stage value $r$ of a Runge--Kutta step & -- & -- \\
+$\Von,\ \Voff$ & switch to dynamic above $\Von$; back to QD below $\Voff$ & m/s & \code{V\_on}, \code{V\_off} \\
+$\Tdwell$ & time $\max V$ must stay below $\Voff$ before the switch back & s & \code{T\_dwell} \\
+$T_{\min},\ T_{\max}$ & shortest dynamic phase; longest before the run stops & s & \code{T\_min}, \code{T\_max} \\
+$\mG$ & QD Green's map: fault traction per unit fault jump (blocks $\mG^{\tau\delta},\mG^{\tau g},\mG^{\sigma\delta},\mG^{\sigma g}$) & Pa/m & \code{[cycle.qd.green]} \\
+\end{longtable}}
+
+$\gamma$ and $\eta$ both multiply a slip rate in a friction equation, and
+\cref{ch:dynamic,ch:qd} show they are different objects: $\gamma$ is the
+within-step slope of the numerical traction and vanishes as $\dt\to0$
+(when $\sigFKV=0$); $\eta$ is a fixed physical coefficient of the QD model.
+They are kept as two symbols for that reason.
+
+\section{Symbols used only by the extensions}
+\label{sec:not-ext}
+
+These appear from \cref{ch:dynamic} on (damping options) or only in
+\cref{ch:2p5d,ch:3d}.
+
+{\small
+\renewcommand{\arraystretch}{1.18}
+\begin{longtable}{@{}p{0.17\linewidth}p{0.47\linewidth}p{0.10\linewidth}p{0.18\linewidth}@{}}
+\caption{Symbols of the damping options and of the 2.5D and 3D models.}\label{tab:not-ext}\\
+\toprule
+Symbol & Meaning & Unit & Code name \\
+\midrule\endfirsthead
+\toprule Symbol & Meaning & Unit & Code name \\ \midrule\endhead
+\bottomrule\endfoot
+\multicolumn{4}{@{}l}{\emph{Kelvin--Voigt damping and Prakash--Clifton regularisation (dynamic phase)}}\\
+$\chi_K$ & Kelvin--Voigt damping time of element $K$: stress $\chi_K\,\CC:\beps(\dot\bu)$ & s & \code{beta\_e} \\
+$\bar\chi$ & dimensionless Kelvin--Voigt strength (deck) & -- & \code{kv\_eta} \\
+$c_{\mathrm{Day}}$ & Day's constant in $\chi_K=\bar\chi\,c_{\mathrm{Day}}\,h_K/(p\,c_s)$, $=1/3$ & -- & \code{gamma} (local) \\
+$\mKKV,\ \sigFKV$ & stiffness and fault penalty of the damping operator & --, Pa\,s/m & \code{K\_eta}, -- \\
+$\snPC$ & Prakash--Clifton regularised normal stress & Pa & \code{sigma*} \\
+$v_{\mathrm{PC}},\ L_{\mathrm{PC}}$ & its reference slip rate and length & m/s, m & \code{pc\_v\_star}, \code{pc\_length} \\
+\addlinespace
+\multicolumn{4}{@{}l}{\emph{2.5D in-plane model (\cref{ch:2p5d})}}\\
+$\ubar$ & in-plane displacement averaged over the seismogenic width & m & \code{U} \\
+$W$ & seismogenic width & m & \code{W} \\
+$\beta$ & restoring coefficient of the width-averaged equation, $4c_W^2\mu/W^2$ & Pa/m$^2$ & \code{BetaOverMu} ($\beta/\mu$) \\
+$c_W$ & long-fault stiffness factor that calibrates $\beta$ & -- & \code{c} \\
+$\ell$ & decay length $\sqrt{\mu/\beta}=W/(2c_W)$ & m & -- \\
+$\upl(\bx,t)$ & plate (far-field) displacement & m & \code{u\_pl} \\
+$\zeta$ & damping ratio of the optional damper on the restoring term & -- & \code{zeta} \\
+$\phi(x_3)$ & assumed depth shape of the displacement across the layer & -- & -- \\
+$\beta_n$ & restoring coefficient for the fault-normal component (S6, Step 7); \emph{not in the code}: the code uses the isotropic $\beta$ & Pa/m$^2$ & -- \\
+\addlinespace
+\multicolumn{4}{@{}l}{\emph{Absorbing band (CFS-PML) and quench}}\\
+$\xi$ & depth into the band, $0$ at its inner edge & m & -- \\
+$L_{\mathrm{pml}}$ & band thickness & m & \code{thickness} \\
+$\kappa(\xi)$ & damping profile, $\kappa_0(\xi/L_{\mathrm{pml}})^{N}$ & 1/s & \code{d} \\
+$\kappa_0,\ N,\ R_0$ & profile scale, power, target reflection & 1/s, --, -- & \code{d0}, \code{power}, \code{R0} \\
+$\alpha$ & CFS frequency shift, $2\pi f_\alpha$ & 1/s & \code{f\_alpha} ($f_\alpha$) \\
+$\omega$ & angular frequency & 1/s & -- \\
+$s(\xi,\omega)$ & coordinate stretch, $1+\kappa/(\alpha+\mathrm i\omega)$; $s_0=1+\kappa/\alpha$ & -- & -- \\
+$r_{\mathrm q}$ & quench rate: damping $\mC=r_{\mathrm q}\mM$ during the dwell & 1/s & \code{d\_per\_s} \\
+\addlinespace
+\multicolumn{4}{@{}l}{\emph{Contact in the QD phase and the 3D model (\cref{ch:2p5d,ch:3d})}}\\
+$k_j^{\delta},\ k_j^{g}$ & own stiffness of fault point $j$: diagonal of $\mG^{\tau\delta}$, $\mG^{\sigma g}$ & Pa/m & \code{gamma\_j} ($k^g$) \\
+$\hat\sigma_j$ & normal stress at point $j$ with its own opening removed & Pa & \code{s\_j} \\
+$\dot\bT_{\mathrm{pl}}$ & fault traction rate caused by the wall (plate) loading, QD Green's form & Pa/s & -- \\
+$\Gf^{(q)}$ & fault segment $q$ of a multi-fault model & -- & -- \\
+$c_{\mathrm{pml}}$ & band penalty factor: largest product of the other walls' $s_0$ & -- & \code{kappa} \\
+\end{longtable}}
+
+Symbols that only one derivation needs (for example the preconditioned
+conjugate-gradient iterates of \cref{ch:3d}) are defined in that chapter
+(\cref{sec:not-rules}) and do not leave it.
+
+\section{Symbols that earlier notes or the code write differently}
+\label{sec:not-map}
+
+The earlier notes (S1--S11 of \cref{sec:sources}) were written one at a
+time and reused letters. \Cref{tab:not-renamed} lists every symbol the
+manual writes differently, so a reader of an old note can translate.
+
+{\small
+\renewcommand{\arraystretch}{1.18}
+\begin{longtable}{@{}p{0.2\linewidth}p{0.17\linewidth}p{0.16\linewidth}p{0.37\linewidth}@{}}
+\caption{Renamed symbols. ``Old'' is the symbol in the note or the code named in the second column.}\label{tab:not-renamed}\\
+\toprule
+Old & Where & Manual & Why renamed \\
+\midrule\endfirsthead
+\toprule Old & Where & Manual & Why renamed \\ \midrule\endhead
+\bottomrule\endfoot
+$\kappa/h_F$ (penalty) & S11 & $\sigF$ & one penalty symbol; $\kappa$ is the PML profile \\
+$\epsilon$ (SIPG switch) & S1, S11, code & $\sym$ & $\beps$ is the strain \\
+\code{eps\_f} & code, S5 & $\sgnf$ & same clash with $\beps$ \\
+$s$ (vector of nodal slips) & S11 & $\vD$ & $s$ is the PML stretch \\
+$B$, $D$, $g(t)$ in $Ku=Bs+Dg$ & S11 & $\mBG$, $\mBD$, $\bu_D(t)$ & $D$ clashes with $\Dc$ and $\bar D$; $g$ is the opening \\
+$\bm G$ (slip right-hand side) & S1, S3 & $\mBG$ & $\mG$ is the QD Green's map \\
+$a_h$, $b_h$ & S1 & $\Ah$, $\BhG$ & $a$, $b$ are friction parameters \\
+$p_K$ (penalty part) & S1 & $\pi_K$ & $p$ is the polynomial degree \\
+$D$ (dimension) & S1, code \code{dim} & $\ndim$ & $D$ is used for slips \\
+$\sigma$ (normal stress, plain) & S7 & $\sn$ & $\bsig$ is the stress tensor \\
+$\sigma^{*}$ (Prakash--Clifton) & code & $\snPC$ & the star marks predictors \\
+$\gamma_j=G^{\sigma g}_{jj}$ & S7 & $k_j^{g}$ & $\gamma$ is the closure impedance \\
+$k=K_{jj}$ (spring block) & S7 & $k_j^{\delta}$ & one family with $k_j^{g}$ \\
+$s_j$ (contact) & S7 & $\hat\sigma_j$ & $s$ is the PML stretch \\
+$h$ (time step) & S7 \S4 & $\dt$ & $h$ is the mesh size \\
+$\gamma_d$ (ESDIRK diagonal) & S7, S9 & $A_{rr}$ & Butcher notation; $\gamma$ taken \\
+$\nu_q$ (quench rate) & S7 & $r_{\mathrm q}$ & $\nu$ is Poisson's ratio \\
+$d$ (quench rate) & code & $r_{\mathrm q}$ & $\bd$ is the prescribed jump \\
+$\beta_e$ (Kelvin--Voigt) & code, S3 & $\chi_K$ & $\beta$ is the 2.5D coefficient \\
+$\bar\eta$ (Kelvin--Voigt) & code & $\bar\chi$ & $\eta$ is radiation damping \\
+$\gamma=1/3$ (Day) & code & $c_{\mathrm{Day}}$ & $\gamma$ taken \\
+$\sigma_F^{\eta}$ & code, S7 & $\sigFKV$ & $\eta$ is radiation damping \\
+$c$ (2.5D stiffness factor) & S6 & $c_W$ & $c$ alone reads as a wave speed \\
+$\gamma$ (Weng--Ampuero) & S6 & $1/(2c_W)$ & $\gamma$ taken; only in a table \\
+$M=\lambda+2\mu$ & S6 & $\lambda+2\mu$ & $\mM$ is the mass matrix \\
+$\theta$ (angle) & S6, S7 & $\Theta$ & $\theta$ is the time-form state \\
+$d$, $d_0$ (PML profile) & S8, code & $\kappa$, $\kappa_0$ & $\bd$ is the prescribed jump \\
+\code{kappa} (band penalty factor) & code & $c_{\mathrm{pml}}$ & $\kappa$ is the profile \\
+$T_{\max}$ (peak traction) & S11 \S T5 & $\tau^{\mathrm{peak}}$ & $T_{\max}$ is the longest dynamic phase \\
+$\theta$ (tolerance fraction) & S11 \S T5 & $c_{\mathrm{tol}}$ & $\theta$ is the time-form state \\
+$\chi_i=\min\!\left(V_i/(a_i\sigma_i),1/\eta\right)$ (bound on $dV/dT$, T5.4) & S11 \S T5 & $\Lambda_j$ (local to \cref{ch:3d}) & $\chi_K$ is the Kelvin--Voigt time \\
+$s_i$ (slip at node $i$), $\sigma_i$ (normal stress at node $i$), index $i$ & S11 \S T1, T5 & $\bdelta_j$, $\sigma_{n,j}$, index $j$ & $s$ is the PML stretch; $j$ indexes fault points \\
+$\delta s_i$, $\delta\psi_i$, $\delta_i=\max(\delta s_i,\delta\psi_i)$ (step errors) & S11 \S T5 & $\Delta\bdelta_j^{\mathrm{err}}$, $\Delta\psi_j^{\mathrm{err}}$, $\mathcal E_j$ (all local to \cref{ch:3d}) & $\delta$ is the slip; $e$ is a basis vector \\
+$T$, $\delta T$ (traction, its error) & S11 \S T5 & $\tau$, $\Delta\tau^{\mathrm{err}}$ (local to \cref{ch:3d}) & $\bT$ is the traction vector \\
+$\varepsilon_a$, $\varepsilon_V$ (tolerances) & S11 \S T5 & $\mathrm{tol}_{\mathrm{abs}}$, $\mathrm{tol}_V$ (local to \cref{ch:3d}) & $\beps$ is the strain \\
+$\hat{\vect t}_{a,k}$, $\nhat_k$ (kernel frame) & S5, code & $\hat{\vect t}_{1,\mathrm{ker}}$, $\hat{\vect t}_{2,\mathrm{ker}}$, $\nhat_{\mathrm{ker}}$ & $k$ is a stiffness \\
+$\mu_s,\ \mu_d$ & code & $\fs,\ \fd$ & $\mu$ is the shear modulus \\
+$\bm f$ (body force) & S1 & not used & all models here have no body force \\
+$A_F/V_K$ & S1 & $|F|/|K|$ & $V$ is the slip rate \\
+\end{longtable}}
+
+\begin{center}\small
+\renewcommand{\arraystretch}{1.2}
+\captionof{table}{Overlaps the manual keeps on purpose.}
+\label{tab:not-kept}
+\begin{tabular}{@{}p{0.22\linewidth}p{0.7\linewidth}@{}}
+\toprule
+Symbols & Reason \\
+\midrule
+$\bsig$, $\sn$, $\sigF$ & All three are standard and appear in every earlier note and in the code (\code{sigma\_n}, \code{sigma\_F}). The bold tensor and the subscripts $n$ and $F$ keep them apart. \\
+$\delta_{il}$ and $\bdelta$ & The Kronecker delta is always written with two indices; the slip is bold or carries no index. \\
+$\sgnf$ and $s(\xi,\omega)$ & The orientation sign always carries the subscript $f$; the PML stretch always its arguments or the subscript $0$. \\
+$\nhat$ and $\nout$ & Both are normals: $\nhat$ is only the fault normal (\cref{def:sides}), $\nout$ only an outward normal of a region. \\
+$\eta$ and $\gamma$ & Kept apart on purpose (\cref{sec:not-time}), although both multiply a slip rate. \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\begin{remark}[A stale line in the code's instructions]
+The file \texttt{miniapps/seas/CLAUDE.md} on the trunk states that the dip
+direction is $(0,0,+1)$, ``downward into earth'', while also stating that
+$x_3<0$ is depth. With $x_3$ up, $(0,0,+1)$ points up. The code computes
+dip by \eqref{eq:not-frame}, which gives $\tone=-\be_3$ for BP5, i.e.\ down,
+as the BP5 check in \cref{sec:not-frame} shows. The manual follows the code;
+the instruction line should be corrected separately.
+\end{remark}

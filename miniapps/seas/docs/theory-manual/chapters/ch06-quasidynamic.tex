@@ -1,0 +1,21 @@
+\chapter{The quasi-dynamic phase}
+\label{ch:qd}
+
+\describes{\commitTrunk}
+
+\begin{chapterplan}Derives only what changes when $\rho\ddot\bu$ is removed (\cref{ch:dynamic} is the base). Written in a later round; the sections below are its outline.\end{chapterplan}
+
+\section{The static stage problem}
+$\mK\vU=\mBG\vD+\mBD\vU_D(t)$ with the same $\mK$ ($\vU_D$: coefficients of $\bu_D$); why $\mK$ is SPD for $\sym=-1$ with Dirichlet walls (the only place this is derived; \cref{ch:3d} uses it).
+
+\section{Radiation damping and the slip-rate equation}
+$\tau=\snlaw f(V,\psi)+\eta V$; Brent root-find in $\log V$; comparison with $\gamma$.
+
+\section{Initial equilibrium}
+Seeding $\psi$ from the prestress; the four-step initialisation and its check.
+
+\section{Time integration}
+Adaptive Dormand--Prince 5(4) with FSAL; error control on $(\bd,\psi)$; one static solve per stage.
+
+\section{The Green's-function variant}
+$\btau=\btau_0+\mG\vD+t\,\dot\bT_{\mathrm{pl}}$, with $\dot\bT_{\mathrm{pl}}$ the traction rate from the wall loading; when it is exact and what it costs.

@@ -1,0 +1,108 @@
+% macros.tex -- the single source of the manual's notation.
+%
+% Every symbol of Chapter 2 (notation.tex) has a macro here, and every chapter
+% writes the symbol through its macro.  Changing a symbol means changing one
+% line here and the matching row of the notation tables.
+
+% ---------------------------------------------------------------- fonts
+% Fields (functions of space and time): bold italic.        \bu, \bsig
+% Algebraic vectors and matrices (coefficients, DOFs):      sans-serif, \vU, \mK
+% Scalars: italic.  Tensors of order 4: blackboard.
+\newcommand{\vect}[1]{\bm{#1}}
+\newcommand{\alg}[1]{\mathsf{#1}}
+
+% ---------------------------------------------------------------- geometry
+\newcommand{\ndim}{n_{\mathrm d}}                 % spatial dimension, 2 or 3
+\newcommand{\bx}{\vect{x}}
+\newcommand{\be}{\vect{e}}
+\newcommand{\Om}{\Omega}
+\newcommand{\Omp}{\Omega^{+}}
+\newcommand{\Omm}{\Omega^{-}}
+\newcommand{\Gf}{\Gamma}                          % fault (all segments)
+\newcommand{\GD}{\Gamma_{\mathrm D}}              % Dirichlet (loading) walls
+\newcommand{\GN}{\Gamma_{\mathrm N}}              % traction-free / Neumann
+\newcommand{\GA}{\Gamma_{\mathrm A}}              % absorbing walls
+\newcommand{\Ompml}{\Omega_{\mathrm{pml}}}        % PML band
+\newcommand{\nhat}{\hat{\vect n}}                 % fault normal, from Omega+ into Omega-
+\newcommand{\nout}{\vect{n}}                      % outward normal of a region
+\newcommand{\tone}{\hat{\vect t}_{1}}             % dip
+\newcommand{\ttwo}{\hat{\vect t}_{2}}             % strike
+\newcommand{\upv}{\hat{\vect e}_{\mathrm{up}}}    % "up" reference vector
+\newcommand{\nref}{\hat{\vect n}_{\mathrm{ref}}}  % reference normal
+\newcommand{\sgnf}{s_{f}}                           % orientation sign of a fault DOF
+\newcommand{\Ptan}{\vect P_{\!\tau}}              % tangential projector
+
+% ---------------------------------------------------------------- jump / average
+\newcommand{\jump}[1]{[\![ #1 ]\!]}
+\newcommand{\avg}[1]{\{\!\{ #1 \}\!\}}
+
+% ---------------------------------------------------------------- fields
+\newcommand{\bu}{\vect{u}}
+\newcommand{\bv}{\vect{v}}                        % test function
+\newcommand{\bw}{\vect{w}}
+\newcommand{\bsig}{\vect{\sigma}}
+\newcommand{\beps}{\vect{\varepsilon}}
+\newcommand{\CC}{\mathbb{C}}
+\newcommand{\bT}{\vect{T}}
+\newcommand{\btau}{\vect{\tau}}
+\newcommand{\bdelta}{\vect{\delta}}
+\newcommand{\bd}{\vect{d}}                        % prescribed fault jump
+\newcommand{\bV}{\vect{V}}
+\newcommand{\bX}{\vect{X}}
+\newcommand{\upl}{\vect{u}_{\mathrm{pl}}}
+\newcommand{\Vpl}{V_{\mathrm{pl}}}
+\newcommand{\ubar}{\bar{\vect u}}
+\newcommand{\sigbar}{\bar{\vect\sigma}}
+
+% ---------------------------------------------------------------- fault scalars
+\newcommand{\sn}{\sigma_{n}}                      % normal stress, compression positive
+\newcommand{\snz}{\sigma_{n}^{0}}
+\newcommand{\snlaw}{\sigma_{n}^{\mathrm{law}}}
+\newcommand{\snPC}{\sigma_{n}^{\mathrm{PC}}}
+\newcommand{\Vg}{V_{g}}
+
+% ---------------------------------------------------------------- friction
+\newcommand{\Dc}{D_{c}}
+\newcommand{\fs}{f_{s}}
+\newcommand{\fd}{f_{d}}
+\newcommand{\Vw}{V_{w}}
+
+% ---------------------------------------------------------------- discretisation
+\newcommand{\Th}{\mathcal{T}_h}
+\newcommand{\FI}{\mathcal{F}_{\mathrm I}}
+\newcommand{\FG}{\mathcal{F}_{\Gamma}}
+\newcommand{\FD}{\mathcal{F}_{\mathrm D}}
+\newcommand{\FA}{\mathcal{F}_{\mathrm A}}
+\newcommand{\Vh}{\vect{V}_{\!h}}
+\newcommand{\Ah}{\mathcal{A}_h}
+\newcommand{\BhG}{\mathcal{B}_{h}^{\Gamma}}
+\newcommand{\BhD}{\mathcal{B}_{h}^{\mathrm D}}
+\newcommand{\sigF}{\sigma_{F}}                    % Nitsche penalty (kept; see Sec. 2.9)
+\newcommand{\sigFKV}{\sigma_{F}^{\mathrm{KV}}}
+\newcommand{\sym}{\vartheta}                      % SIPG symmetry switch
+\newcommand{\bTh}{\vect{T}_{h}}
+
+% algebraic objects
+\newcommand{\vU}{\alg{u}}
+\newcommand{\vD}{\alg{d}}
+\newcommand{\vS}{\alg{s}}
+\newcommand{\vF}{\alg{f}}
+\newcommand{\mM}{\alg{M}}
+\newcommand{\mK}{\alg{K}}
+\newcommand{\mC}{\alg{C}}
+\newcommand{\mBG}{\alg{B}_{\Gamma}}
+\newcommand{\mBD}{\alg{B}_{\mathrm D}}
+\newcommand{\mG}{\alg{G}}
+\newcommand{\mKKV}{\alg{K}_{\mathrm{KV}}}
+
+% ---------------------------------------------------------------- time
+\newcommand{\dt}{\Delta t}
+\newcommand{\Von}{V_{\mathrm{on}}}
+\newcommand{\Voff}{V_{\mathrm{off}}}
+\newcommand{\Tdwell}{T_{\mathrm{dwell}}}
+
+% ---------------------------------------------------------------- misc
+\newcommand{\dd}{\,\mathrm{d}}
+\newcommand{\T}{\mathsf{T}}                       % transpose
+\newcommand{\code}[1]{\texttt{\small #1}}
+\newcommand{\unit}[1]{\,\mathrm{#1}}

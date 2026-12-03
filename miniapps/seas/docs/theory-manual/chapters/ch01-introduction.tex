@@ -1,0 +1,163 @@
+\chapter{Introduction and plan of the manual}
+\label{ch:intro}
+
+\section{What this manual is}
+
+This manual derives, in one notation, the equations that the SEAS-MFEM code
+solves for earthquake cycles on faults embedded in an elastic body. The
+models share one spatial discretisation: a symmetric interior-penalty
+discontinuous Galerkin (SIPG) method in which the fault is an interior
+surface and the slip enters through Nitsche face terms. On top of that one
+discretisation the code builds four models, and each later model adds a
+small number of pieces to the one before it.
+
+\begin{itemize}
+\item The \emph{dynamic phase}: full elastodynamics with rate-and-state
+  friction, advanced by explicit central differences.
+\item The \emph{quasi-dynamic (QD) phase}: the same operator with inertia
+  removed and radiation damping added, advanced by an adaptive Runge--Kutta
+  method with one static solve per stage.
+\item The \emph{fully dynamic cycle}: the two phases joined by a switch on
+  the peak slip rate, with the fault state handed across.
+\item Two geometric settings of that cycle: a \emph{2.5D in-plane} map-view
+  model, with fault opening, absorbing layers and the width-averaged
+  restoring term, and a \emph{3D} multi-fault model.
+\end{itemize}
+
+The manual replaces the separate notes written so far (\cref{sec:sources}).
+Those notes each used their own symbols, and several symbols mean different
+things in different notes. \Cref{ch:notation} fixes one meaning for every
+symbol, and every later chapter uses only those symbols.
+
+\section{How the chapters build on one another}
+
+\Cref{fig:chapter-map} shows the order. Each chapter derives only what is
+new relative to the chapter it builds on, and repeats an earlier equation
+where it is used rather than sending the reader back. Long derivations that
+would break the line of a chapter go to \cref{app:derivations}; the chapter
+states the result and points there.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[
+  box/.style={draw, rounded corners=2pt, align=center, minimum width=33mm,
+              minimum height=10mm, font=\small},
+  arr/.style={-{Stealth[length=2.2mm]}, thick},
+  lab/.style={font=\scriptsize, align=center, fill=white, inner sep=1pt}]
+  \node[box, fill=gray!10] (n)  at (0,0)      {Ch.\,2 Notation};
+  \node[box, fill=gray!10] (c)  at (0,-1.6)   {Ch.\,3 Continuous problem};
+  \node[box, fill=gray!10] (g)  at (0,-3.2)   {Ch.\,4 Fault geometry};
+  \node[box, fill=blue!8]  (d)  at (-3.6,-4.9){Ch.\,5 Dynamic phase};
+  \node[box, fill=blue!8]  (q)  at (3.6,-4.9) {Ch.\,6 QD phase};
+  \node[box, fill=blue!8]  (y)  at (0,-6.6)   {Ch.\,7 Fully dynamic cycle};
+  \node[box, fill=orange!12] (t) at (-3.6,-8.4){Ch.\,8 2.5D in-plane};
+  \node[box, fill=orange!12] (h) at (3.6,-8.4) {Ch.\,9 3D};
+  \draw[arr] (n) -- (c);
+  \draw[arr] (c) -- (g);
+  \draw[arr] (g) -- (d) node[lab, midway, left=2pt] {SIPG--Nitsche,\\ inertia};
+  \draw[arr] (g) -- (q) node[lab, midway, right=2pt] {same $\Ah$,\\ $\rho\ddot\bu$ removed};
+  \draw[arr] (d) -- (y);
+  \draw[arr] (q) -- (y);
+  \draw[arr] (y) -- (t) node[lab, midway, left=2pt] {width averaging,\\ opening, PML};
+  \draw[arr] (y) -- (h) node[lab, midway, right=2pt] {multi-fault frame,\\ 3D contact, PCG};
+  \draw[arr, dashed] (t) -- (h) node[lab, midway, below=2pt] {opening, PML carried over};
+\end{tikzpicture}
+\caption{Chapter map. An arrow means ``derives only what is new relative to''.
+Grey: shared foundations. Blue: the two phases on one fault and their
+coupling. Orange: the two settings of the fully dynamic cycle.}
+\label{fig:chapter-map}
+\end{figure}
+
+\section{Plan of each chapter}
+\label{sec:plan}
+
+\Cref{tab:plan} lists, for every chapter, what it adds, which earlier notes
+it draws on, and which commit of the code it describes. The detailed section
+list of each chapter is in the chapter itself (Chapters~3--9 are outlines in
+this draft).
+
+{\small
+\renewcommand{\arraystretch}{1.25}
+\begin{longtable}{@{}p{0.15\linewidth}p{0.38\linewidth}p{0.2\linewidth}p{0.16\linewidth}@{}}
+\caption{Plan of the manual.}\label{tab:plan}\\
+\toprule
+Chapter & What it adds & Main sources (\cref{sec:sources}) & Describes \\
+\midrule\endfirsthead
+\toprule
+Chapter & What it adds & Main sources & Describes \\
+\midrule\endhead
+\bottomrule\endfoot
+2 Notation & Every symbol, unit and sign convention; the map from old symbols to the manual's. & all & all commits \\
+3 Continuous problem & Elastodynamics with a frictional interface; prestress; rate-and-state and slip-weakening laws; the conjugacy of traction and slip rate; the energy balance; the QD model as the removal of $\rho\ddot\bu$. & S1 \S2, S2 \S3--4 & trunk \\
+4 Fault geometry & Sides, oriented normal, dip/strike frame, orientation sign $\sgnf$, junctions and pins, curved faults. & S2 \S2--5, App.~A & trunk \\
+5 Dynamic phase & Broken space and SIPG form; Nitsche fault face with a prescribed jump; penalty $\sigF$ and CFL; numerical traction $\bTh$; friction closure and the coupling impedance $\gamma$; central-difference step (boxes 3--13); discrete energy; dashpot walls; Kelvin--Voigt damping; Prakash--Clifton option. & S1 \S3--10, S3 & trunk \\
+6 QD phase & Static SIPG solve $\mK\vU=\mBG\vD+\mBD\vU_D$; radiation damping $\eta$ and why it differs from $\gamma$; the slip-rate root-find; adaptive Dormand--Prince; initial equilibrium; the Green's-function variant. & S1 App.~A, S2 \S1, S4 & trunk \\
+7 Fully dynamic cycle & Regime switch on $\max V$ ($\Von$, $\Voff$, $\Tdwell$); the state bridge between the QD and dynamic fault layouts; the hand-back and its error. & S5 & trunk \\
+8 2.5D in-plane & Width-averaged equations and the restoring term $\beta(\ubar-\upl)$, with its calibration; plate loading; fault opening and Signorini contact in both phases; CFS-PML band and its static limit; quench; implicit ESDIRK QD fault solve (option I). & S6, S7, S8, S9 & \commitTwoPFiveD{} (and \commitTwoD{} for the plane-strain base) \\
+9 3D & Multi-fault surfaces and the vertex-normal frame field; 3D plate loading; contact in 3D; 3D PML; the QD stage solve by PCG with the two-level preconditioner, the projection guess and the tolerance rule. & S10, S11 & \commitThreeD{} \\
+App.~A Derivations & Proofs moved out of the chapters: conjugacy, projection identity, discrete energy, penalty bound, $\beta$ calibration, contact projection, symmetry of the two-level preconditioner, CFS-PML memory variables. & as chapters & as chapters \\
+\end{longtable}}
+
+\section{Sources merged into this manual}
+\label{sec:sources}
+
+The manual is written from the code at the commits named in
+\cref{tab:plan} and from the notes below. Where a note and the code
+disagree, the manual follows the code and says so in the chapter.
+
+{\sloppy
+\begin{description}[font=\normalfont\bfseries, leftmargin=2.2em, style=nextline]
+\item[S1] \emph{Dynamic rupture in the second-order displacement form: a
+  Nitsche / interior-penalty derivation}, revision 3, 20 Sep 2026
+  (\path{nitsche_dynamic_rupture.tex}).
+\item[S2] \emph{SEAS-MFEM fault coordinate specification} (user documents),
+  revision 8.3 (frozen 12 Oct 2026), 9.1 and 10
+  (\path{seas-mfem-user-documents-rev9.1.tex}, \path{user-document/}).
+\item[S3] Nitsche TPV102 implementation plan (revision 8.2) and build
+  sequence (revision 5.2), with the time-indexed algorithm, boxes 1--13
+  (\path{nitsche_tpv102_implementation_plan.tex},
+  \path{nitsche_tpv102_build_sequence.tex}).
+\item[S4] Quasi-dynamic speed-up designs: stage operators and the
+  Green's-function storage (\path{qd-profiling/qd-b-design-rev1},
+  \path{qd-profiling/qd-c-design-rev1}, \path{qd-green-storage.md}).
+\item[S5] Fully dynamic BP5 cycle phase plan, revision 3
+  (\path{fd-cycle-bp5/fd-cycle-bp5-phase-plan-rev3}).
+\item[S6] \emph{In-plane 2.5D model for map-view faults}, revision 8,
+  30 Oct 2026 (\path{2d-inplane/nonplanar-literature/inplane-2p5d-derivation-rev8}).
+\item[S7] \emph{Fault opening, PML, quench and the two phases} (fault
+  opening version B summary), revision 4, 10 Nov 2026
+  (\path{fully-dynamic-fault-opening/summary/}).
+\item[S8] PML design plan, revision 2.1, and absorber design, revision 3
+  (\path{2d-inplane/absorbing-walls/}).
+\item[S9] Implicit QD fault solve (option I), revision 2, and the general
+  QD opening fix plan, revision 2
+  (\path{fully-dynamic-fault-opening/qd-implicit-friction/},
+  \path{qd-opening-general-fix-plan-rev2}).
+\item[S10] \emph{3D UCERF fault-opening model: plan for CPU and GPU},
+  revision 5 (\path{ucerf-3d/plan-rev5/}).
+\item[S11] \emph{QD stage solve with PCG: theory}, in
+  \path{miniapps/seas/docs/features/ucerf-3d/theory/} on the 3D branch.
+\end{description}}
+Paths in parentheses are in the project's shared files, except S11, which is
+in the repository.
+
+
+\section{Conventions of the manual itself}
+
+\begin{itemize}
+\item \textbf{One commit per chapter.} Each chapter opens with the branch
+  and commit whose code it describes. The commits are kept in one file of
+  the manual's source (\texttt{preamble/provenance.tex}); a chapter brought
+  up to newer code changes that line and its own text in the same commit.
+\item \textbf{No code links in the text.} The manual is theory. Where a code
+  choice enforces an assumption, the text names the function or deck key in
+  \code{typewriter} once, so the reader can find it; line numbers belong to
+  the implementation docs.
+\item \textbf{Sketches from source.} Every sketch is TikZ code in the
+  chapter's source, so it is rebuilt with the text and can be edited like
+  it. Plots of data, if any, come from scripts kept beside the chapter.
+\item \textbf{Equations.} Numbered by chapter, $(5.12)$; a final result is
+  boxed; an equation used far from where it was derived is repeated there.
+\item \textbf{Derivations.} Each step is written out. A step that is an
+  estimate rather than an identity says so and gives its basis.
+\end{itemize}

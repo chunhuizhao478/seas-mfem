@@ -1,0 +1,21 @@
+\chapter{Fully dynamic cycles in 3D}
+\label{ch:3d}
+
+\describes{\commitThreeD}
+
+\begin{chapterplan}Carries the 2.5D pieces to 3D and adds the volume QD solve. Written in a later round; the sections below are its outline.\end{chapterplan}
+
+\section{Multi-fault surfaces and the frame field}
+Fault segments $\Gf^{(q)}$ from a fault model; vertex-averaged normals; frames at junctions and tips.
+
+\section{Loading in 3D}
+Plate motion on the walls and its comparison with the 2.5D restoring term.
+
+\section{Contact and opening in 3D}
+Two tangential components plus $g$; the projection per point.
+
+\section{The absorbing band in 3D}
+Corners and edges of the band; the static limit.
+
+\section{The QD stage solve by PCG}
+SPD property taken from \cref{ch:qd}; the stopping test with and without a guess; the two-level preconditioner and its symmetry; Fischer projection guess; the tolerance rule tied to the step error.

@@ -1,0 +1,24 @@
+\chapter{The continuous problem}
+\label{ch:continuous}
+
+\describes{\commitTrunk}
+
+\begin{chapterplan}The model every later chapter discretises, with no mesh and no time step. Written in a later round; the sections below are its outline.\end{chapterplan}
+
+\section{Governing equations}
+Momentum balance about an equilibrated prestress $\bsig_0$; Hooke's law; boundary and initial conditions on $\GD$, $\GN$, $\GA$.
+
+\section{Fault interface conditions}
+Traction continuity; no opening on the trunk ($g=0$); slip and slip rate \eqref{eq:not-jumpsplit}--\eqref{eq:not-rates}.
+
+\section{Traction and slip rate are power conjugate}
+Lemma and proof of \eqref{eq:not-power}; why $\btau$ is anti-parallel to $\bV$; sketch of the two integration-by-parts surfaces.
+
+\section{Friction laws}
+Regularised rate-and-state and the ageing law; properties $f(0,\psi)=0$, $\partial_V f>0$ (no stick state, stiff); slip weakening and strong rate weakening as alternatives.
+
+\section{Energy balance}
+Kinetic energy $E_{\mathrm{kin}}=\tfrac12\int_\Om\rho|\dot\bu|^2$ and elastic energy $E_{\mathrm{el}}=\tfrac12\int_\Om\bsig(\bu):\beps(\bu)$ (both defined there); $\tfrac{d}{dt}(E_{\mathrm{kin}}+E_{\mathrm{el}})$ = prestress work $-$ frictional heat; no radiation sink in the full model.
+
+\section{The quasi-dynamic model}
+Removing $\rho\ddot\bu$ and adding $\eta V$; what the approximation loses (wave-mediated stress transfer); $\eta=Z_s/2$ as the instantaneous response of a plane S wave leaving the fault at normal incidence (exact in that sense only, not a fit).

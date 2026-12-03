@@ -1,0 +1,27 @@
+\chapter{Fully dynamic cycles in 2.5D in-plane}
+\label{ch:2p5d}
+
+\describes{\commitTwoPFiveD}
+
+\begin{chapterplan}Map-view faults: plane strain plus a restoring term, fault opening, absorbing band. Written in a later round; the sections below are its outline.\end{chapterplan}
+
+\section{Width-averaged equations}
+Layer average of the 3D momentum equation; closure by the outside rock; $\rho\ddot{\ubar}=\nabla\cdot\sigbar-\beta(\ubar-\upl)$; cross-section sketch.
+
+\section{Calibrating $\beta$}
+Long-fault static match, $\beta=4c_W^2\mu/W^2$; buried-fault values; the fault-normal component $\beta_n$ as a derived comparison only (the code uses the isotropic $\beta$).
+
+\section{Loading by the plate}
+$\upl(\bx,t)$, plane and plate kinds; locked-fault stressing rate.
+
+\section{Fault opening and contact}
+Jump split \eqref{eq:not-jumpsplit} with $g\ne0$; dynamic contact projection (closed form, proof); the sign of the opening in the contact kernel (it reads $+\nhat\cdot\bd=-g$) reconciled with \eqref{eq:not-jumpsplit}; QD gap columns of $\mG$ and the row $\min(\sn,k^g_j g_j)=0$.
+
+\section{The CFS-PML band}
+Complex stretching; classical vs CFS; the static limit $s_0=1+\kappa/\alpha$ and why the QD phase can keep the band; memory variables.
+
+\section{Quench}
+$\mC=r_{\mathrm q}\mM$ during the dwell; it only removes energy and leaves the static end state unchanged.
+
+\section{Implicit QD fault solve (option I)}
+Residual rows for $(\bdelta,\psi,g)$; ESDIRK stage equations; why contact must be inside Newton; the spring-block picture.

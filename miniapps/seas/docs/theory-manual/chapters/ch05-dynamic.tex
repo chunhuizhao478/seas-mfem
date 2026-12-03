@@ -1,0 +1,33 @@
+\chapter{The dynamic phase: SIPG--Nitsche elastodynamics}
+\label{ch:dynamic}
+
+\describes{\commitTrunk}
+
+\begin{chapterplan}The space--time discretisation of \cref{ch:continuous} with inertia. Written in a later round; the sections below are its outline.\end{chapterplan}
+
+\section{The broken space and the element-wise weak form}
+Steps 1--3: $\Vh$, integration by parts on each $K$, collecting face terms.
+
+\section{Numerical traction and symmetrisation}
+Steps 4--6: average flux, symmetry term with $\sym=-1$, penalty; Dirichlet faces.
+
+\section{The fault face with a prescribed jump}
+Step 7: replace $\jump{\bu_h}$ by $\jump{\bu_h}-\bd$; numerical traction $\bTh$; consistency; sketch of the lifting.
+
+\section{The semi-discrete system}
+$\mM\ddot\vU+\mK\vU=\vF+\mBG\vD$; which matrices the QD code already has.
+
+\section{The penalty and the CFL limit}
+Derivation of \eqref{eq:not-penalty}; $\dt\lesssim h/(p^2c)$; two factors of $p^2$.
+
+\section{The friction closure}
+Projection identity; trial traction $\bX^{*}$; $\gamma=\tfrac12\sigF\dt$ as the within-step slope; why $\gamma$ is not a damping and $\eta$ would be.
+
+\section{Central-difference step}
+The time-indexed algorithm (boxes 3--13): half-step slip, predictor state, traction, closure, corrector, acceleration solve; flowchart sketch.
+
+\section{Discrete energy balance}
+Semi-discrete identity; why the symmetric variant is required.
+
+\section{Absorbing walls and damping}
+Dashpot faces and the $(\mM+\tfrac{\dt}{2}\mC)$ solve; Kelvin--Voigt damping and its effect on $\gamma$; Prakash--Clifton regularisation of $\sn$.

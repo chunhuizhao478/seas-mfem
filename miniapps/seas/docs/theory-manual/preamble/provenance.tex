@@ -1,0 +1,12 @@
+% provenance.tex -- the branch and commit each chapter describes.
+% A chapter states the code of exactly one commit.  When a chapter is updated
+% to newer code, change its line here and the chapter's text in the same commit.
+
+\newcommand{\commitTrunk}{\path{fully-dynamic-cycle}\,@\,\path{570b6949}}
+\newcommand{\commitTwoPFiveD}{\path{fully-dynamic-fault-opening}\,@\,\path{f20c33b0}}
+\newcommand{\commitTwoD}{\path{2d-inplane}\,@\,\path{488332d3}}
+\newcommand{\commitThreeD}{\path{fully-dynamic-fault-opening-3d}\,@\,\path{0e94e1a1}}
+
+% Prints a one-line provenance note at the top of a chapter.
+\newcommand{\describes}[1]{%
+  \par\noindent{\small\textit{This chapter describes the code of} #1.}\par\medskip}

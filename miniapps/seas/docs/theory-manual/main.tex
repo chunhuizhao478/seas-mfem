@@ -1,0 +1,72 @@
+\documentclass[11pt,a4paper,openany]{report}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+\usepackage{lmodern}
+\usepackage{amsmath,amssymb,amsthm,mathtools}
+\usepackage{bm}
+\usepackage{booktabs,longtable,array,tabularx}
+\usepackage{enumitem}
+\usepackage{microtype}
+\usepackage[margin=2.4cm]{geometry}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,calc,decorations.pathmorphing,patterns,positioning}
+\usepackage{caption}
+\usepackage[colorlinks=true,linkcolor=blue!50!black,citecolor=blue!50!black,
+            urlcolor=blue!50!black]{hyperref}
+\usepackage[nameinlink,capitalise]{cleveref}
+
+\setlist{itemsep=2pt,topsep=4pt}
+\setlength{\emergencystretch}{3em}
+\makeatletter
+\g@addto@macro\UrlBreaks{\do-\do\_}
+\makeatother
+\urlstyle{tt}
+\numberwithin{equation}{chapter}
+
+\newtheorem{definition}{Definition}[chapter]
+\newtheorem{lemma}[definition]{Lemma}
+\newtheorem{proposition}[definition]{Proposition}
+\theoremstyle{remark}
+\newtheorem{remark}[definition]{Remark}
+
+\input{preamble/macros}
+\input{preamble/provenance}
+
+% A chapter that is planned but not yet written: what it will contain.
+\newenvironment{chapterplan}{%
+  \par\noindent\begin{minipage}{\linewidth}\small
+  \textbf{Planned content.}\ }{\end{minipage}\par\medskip}
+
+\title{\textbf{SEAS-MFEM theory manual}\\[4pt]
+  \large Nitsche discontinuous Galerkin earthquake-cycle models:\\
+  dynamic and quasi-dynamic phases, fully dynamic cycles in 2.5D and 3D}
+\author{Chunhui Zhao}
+\date{Draft: outline and Chapter 2 (notation)\\ built from branch
+  \texttt{theory-manual}, \today}
+
+\begin{document}
+\maketitle
+\tableofcontents
+
+\part{Foundations}
+\input{chapters/ch01-introduction}
+\input{chapters/ch02-notation}
+\input{chapters/ch03-continuous}
+\input{chapters/ch04-geometry}
+
+\part{One fault, two phases}
+\input{chapters/ch05-dynamic}
+\input{chapters/ch06-quasidynamic}
+\input{chapters/ch07-cycle}
+
+\part{Fully dynamic cycles in 2.5D and 3D}
+\input{chapters/ch08-2p5d}
+\input{chapters/ch09-3d}
+
+\appendix
+\input{appendices/derivations}
+
+\input{chapters/references}
+\end{document}
