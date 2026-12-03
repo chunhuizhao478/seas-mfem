@@ -3,22 +3,597 @@
 
 \describes{\commitTrunk}
 
-\begin{chapterplan}The model every later chapter discretises, with no mesh and no time step. Written in a later round; the sections below are its outline.\end{chapterplan}
+This chapter states the model that every later chapter discretises, before
+any mesh or time step appears. It has six parts: the equations in the bulk
+(\cref{sec:cont-bulk}), the conditions on the fault
+(\cref{sec:cont-interface}), the lemma that fixes every sign
+(\cref{sec:cont-conj}), the friction laws (\cref{sec:cont-friction}), the
+energy balance that a good discretisation must copy
+(\cref{sec:cont-energy}), and the quasi-dynamic model as one change to the
+full model (\cref{sec:cont-qd}). All symbols are those of
+\cref{ch:notation}, except the few below, which are local to this chapter.
 
-\section{Governing equations}
-Momentum balance about an equilibrated prestress $\bsig_0$; Hooke's law; boundary and initial conditions on $\GD$, $\GN$, $\GA$.
+\begin{center}
+\small
+\renewcommand{\arraystretch}{1.2}
+\captionof{table}{Symbols local to \cref{ch:continuous}.}
+\label{tab:cont-local}
+\begin{tabular}{@{}p{0.2\linewidth}p{0.52\linewidth}p{0.08\linewidth}p{0.12\linewidth}@{}}
+\toprule
+Symbol & Meaning & Unit & Where \\
+\midrule
+$\dot u_n,\ \dot\bu_t$ & normal and tangential parts of $\dot\bu$ on an absorbing wall, $\nout\cdot\dot\bu$ and $(\vect I-\nout\otimes\nout)\dot\bu$ & m/s & \eqref{eq:cont-energy-raw} \\
+$\varpi$ & argument of the $\operatorname{asinh}$ in the rate-and-state law, $\tfrac{V}{2V_0}e^{\psi/a}$ & -- & \eqref{eq:cont-fprops} \\
+$\psi^{\mathrm{DR}}_{\mathrm{ss}},\ f^{\mathrm{DR}}_{\mathrm{ss}}$ & Dieterich--Ruina steady state of $\psi$ and of $f$ (ageing law and plain slip law) & -- & \eqref{eq:cont-ss-dr} \\
+$\psi^{\mathrm{SRW}}_{\mathrm{ss}},\ f^{\mathrm{SRW}}_{\mathrm{ss}}$ & steady state of $\psi$ and of $f$ under strong rate weakening & -- & \eqref{eq:cont-srw} \\
+$f_w$ & fully weakened friction coefficient & -- & \eqref{eq:cont-srw-fss} \\
+$f_{\mathrm{LV}}$ & low-velocity steady-state friction coefficient of the SRW law & -- & \eqref{eq:cont-srw-fss} \\
+$D$ & slip magnitude seen by slip weakening, $|\bdelta|$ & m & \eqref{eq:cont-lsw} \\
+$x_n$ & coordinate along the fault normal, $\bx\cdot\nhat$ & m & \cref{sec:cont-qd} \\
+$\vect\Phi$ & tangential wave profile of the plane S wave & m & \cref{sec:cont-qd} \\
+$\bT_{\mathrm{rad}}$ & traction added by the outgoing plane S waves & Pa & \eqref{eq:cont-eta-bimat} \\
+$\btau^{\mathrm{qs}}$ & quasi-static shear traction, from \eqref{eq:cont-static} & Pa & \eqref{eq:cont-qd-fault} \\
+\bottomrule
+\end{tabular}
+\end{center}
 
-\section{Fault interface conditions}
-Traction continuity; no opening on the trunk ($g=0$); slip and slip rate \eqref{eq:not-jumpsplit}--\eqref{eq:not-rates}.
+\paragraph{Assumptions.} They are listed once here and referred to by label
+where they are used.
+\begin{itemize}[leftmargin=3.2em]
+\item[\textbf{(A1)}] Small strain, linear isotropic elasticity; $\rho$,
+  $\lambda$, $\mu$ may vary in space.
+\item[\textbf{(A2)}] The background stress $\bsig_0$ is in equilibrium,
+  $\nabla\cdot\bsig_0=\vect 0$ in $\Om$, with no body force.
+\item[\textbf{(A3)}] On the free surface the background stress is traction
+  free, $\bsig_0\nout=\vect 0$ on $\GN$.
+\item[\textbf{(A4)}] On the trunk the fault does not open: $g=0$. The 2.5D
+  and 3D chapters drop this and use the Signorini condition
+  \eqref{eq:not-signorini}.
+\item[\textbf{(A5)}] The fault does not move: $\Gf$, $\nhat$ and the frame
+  are fixed in time (small slip compared with the fault's curvature radius
+  and the mesh size).
+\end{itemize}
+
+\section{Equations in the bulk}
+\label{sec:cont-bulk}
+
+\paragraph{From the total stress to the perturbation.} The total stress is
+$\bsig_0+\bsig(\bu)$, where $\bu$ is measured from the prestressed reference
+state. Momentum balance for the total stress, with no body force, is
+\begin{equation}
+  \rho\,\ddot\bu=\nabla\cdot\left(\bsig_0+\bsig(\bu)\right).
+  \label{eq:cont-mom-total}
+\end{equation}
+The background is in equilibrium (A2), so $\nabla\cdot\bsig_0$ drops out and
+only the perturbation is left:
+\begin{equation}
+  \boxed{\ \rho\,\ddot\bu=\nabla\cdot\bsig(\bu),
+  \qquad
+  \bsig(\bu)=\CC:\beps(\bu)=\lambda\,(\nabla\cdot\bu)\,\vect I+2\mu\,\beps(\bu)
+  \quad\text{in }\Om\setminus\Gf .\ }
+  \label{eq:cont-mom}
+\end{equation}
+The prestress therefore never appears in the bulk equation. It enters only
+through the fault, as the traction $\bT_0=\bsig_0\nhat$
+(\cref{sec:cont-interface}). This is why the code can take $\bsig_0$ from
+a formula, a depth profile or a gridded file without touching the bulk
+operator.
+
+\paragraph{Boundary conditions.} \Cref{fig:cont-domain} shows the parts of
+$\partial\Om$.
+\begin{align}
+  \bu&=\bu_D(t) && \text{on }\GD \quad\text{(loading walls)},
+  \label{eq:cont-bcD}\\
+  \bsig(\bu)\,\nout&=\vect 0 && \text{on }\GN \quad\text{(free surface)},
+  \label{eq:cont-bcN}\\
+  \bsig(\bu)\,\nout&=-\rho\left(c_p\,\nout\otimes\nout+c_s(\vect I-\nout\otimes\nout)\right)\dot\bu
+  && \text{on }\GA \quad\text{(absorbing walls)}.
+  \label{eq:cont-bcA}
+\end{align}
+\begin{itemize}
+\item \eqref{eq:cont-bcN} is the perturbation part of a traction-free
+  surface; it is exact because the background is traction free there (A3).
+\item \eqref{eq:cont-bcA} is the first-order dashpot (Lysmer--Kuhlemeyer;
+  the first Clayton--Engquist condition). It absorbs P and S waves exactly
+  at normal incidence and partially at other angles; \cref{ch:dynamic}
+  gives the reflection coefficient, and \cref{ch:2p5d} replaces it by a
+  perfectly matched layer where that is not enough.
+\item In BP5, $\bu_D(t)$ moves along strike only. With $x_2$ the
+  fault-normal coordinate ($x_2=0$ on the fault plane), the code
+  (\code{MakeBP5DirichletFunc}) prescribes $u_{D,1}=+\tfrac12\Vpl t$ for
+  $x_2>1\,$km, $-\tfrac12\Vpl t$ for $x_2<-1\,$km, and $\Vpl t$ for
+  $|x_2|\le1\,$km; $u_{D,2}=u_{D,3}=0$. \Cref{ch:qd} discusses this
+  form.
+\end{itemize}
+
+\paragraph{Initial conditions.} $\bu(\bx,0)=\bu_0(\bx)$ and
+$\dot\bu(\bx,0)=\bv_0(\bx)$. A dynamic rupture benchmark starts from rest,
+$\bu_0=\bv_0=\vect 0$. A dynamic phase inside a cycle starts from the
+state the QD phase hands over (\cref{ch:cycle}).
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[>=Stealth, scale=1.0]
+  \fill[blue!5] (-4,0) rectangle (4,-3.4);
+  \draw[very thick, gray!70!black] (-4,0) -- (4,0);
+  \node[above, font=\footnotesize] at (0,0) {$\GN$: free surface, $\bsig\nout=\vect 0$};
+  \draw[thick, dashed] (-4,0) -- (-4,-3.4);
+  \draw[thick, dashed] (4,0) -- (4,-3.4);
+  \draw[thick, decorate, decoration={zigzag, amplitude=1.2pt, segment length=5pt}] (-4,-3.4) -- (4,-3.4);
+  \node[rotate=90, font=\footnotesize] at (-4.35,-1.7) {$\GD$ or $\GA$};
+  \node[rotate=90, font=\footnotesize] at (4.35,-1.7) {$\GD$ or $\GA$};
+  \node[below, font=\footnotesize] at (0,-3.45) {$\GD$ or $\GA$};
+  \draw[ultra thick] (0,0) -- (0.6,-2.4);
+  \node[font=\footnotesize] at (1.05,-2.55) {$\Gf$};
+  \node at (-2.2,-1.6) {$\Omp$};
+  \node at (2.4,-1.6) {$\Omm$};
+  \draw[->, thick] (0.3,-1.2) -- ++(0.73,-0.18) node[right, font=\footnotesize] {$\nhat$};
+  \node[font=\footnotesize, align=center] at (0,-4.2) {$\rho\ddot\bu=\nabla\cdot\bsig(\bu)$ in $\Om\setminus\Gf$; prestress $\bsig_0$ enters only through $\bT_0=\bsig_0\nhat$ on $\Gf$};
+\end{tikzpicture}
+\caption{The domain of \cref{ch:continuous} in cross-section. The fault
+$\Gf$ separates the two sides near it; the walls carry either a prescribed
+displacement (loading) or a dashpot (absorbing), the top is free.}
+\label{fig:cont-domain}
+\end{figure}
+
+\section{Conditions on the fault}
+\label{sec:cont-interface}
+
+On $\Gf$ the displacement may jump, but the traction may not:
+\begin{equation}
+  \bsig(\bu^{+})\,\nhat=\bsig(\bu^{-})\,\nhat=:\bT
+  \qquad\text{on }\Gf .
+  \label{eq:cont-tcont}
+\end{equation}
+This is Newton's third law across a surface of zero mass: the force per
+area that $\Omm$ exerts on $\Omp$ is minus the force $\Omp$ exerts on
+$\Omm$. The total traction adds the prestress,
+\begin{equation}
+  \bT_{\mathrm{tot}}=\bT_0+\bT,
+  \qquad
+  \sn=-\nhat\cdot\bT_{\mathrm{tot}},
+  \qquad
+  \btau=\Ptan\bT_{\mathrm{tot}},
+  \label{eq:cont-Ttot}
+\end{equation}
+repeated from \eqref{eq:not-T}--\eqref{eq:not-sn-tau}. A time-dependent
+nucleation overstress, where a benchmark uses one, is added to $\bT_0$, so
+$\bT_0=\bT_0(\bx,t)$ in general.
+
+The jump splits into slip and opening, \eqref{eq:not-jumpsplit}:
+$\jump{\bu}=\bdelta-g\,\nhat$. Under (A4),
+\begin{equation}
+  g=0,
+  \qquad
+  \jump{\bu}=\bdelta,
+  \qquad
+  \bV=\dot\bdelta=\jump{\dot\bu}.
+  \label{eq:cont-noopen}
+\end{equation}
+The fault is then bonded in the normal direction and free to slip in the
+tangent plane, limited only by friction (\cref{sec:cont-friction}). The
+normal stress $\sn$ is whatever the bonded body carries; it may vary in time
+and enters the friction strength.
 
 \section{Traction and slip rate are power conjugate}
-Lemma and proof of \eqref{eq:not-power}; why $\btau$ is anti-parallel to $\bV$; sketch of the two integration-by-parts surfaces.
+\label{sec:cont-conj}
+
+Every sign in the manual comes from one lemma. It is stated and proved here
+because a wrong sign at this point gives a scheme that runs but drives slip
+the wrong way.
+
+\begin{lemma}[Conjugacy]
+\label{lem:cont-conj}
+Let $\nhat$ point from $\Omp$ into $\Omm$ (\cref{def:sides}) and
+$\jump{w}=w^{+}-w^{-}$. For a smooth solution of
+\eqref{eq:cont-mom}--\eqref{eq:cont-tcont}, the rate at which the fault
+surfaces do work on the body through the perturbation traction is
+\begin{equation}
+  \int_{\Gf}\bT\cdot\jump{\dot\bu}\dd s,
+  \label{eq:cont-conj}
+\end{equation}
+and with the prestress, $\int_{\Gf}\bT_{\mathrm{tot}}\cdot\jump{\dot\bu}\dd s
+=\int_{\Gf}\left(\btau\cdot\bV+\sn\Vg\right)\dd s$.
+\end{lemma}
+
+\begin{proof}
+Take one side at a time (\cref{fig:cont-conj}).
+\begin{itemize}
+\item \emph{Side $\Omp$.} Its outward normal on $\Gf$ is $+\nhat$, because
+  $\nhat$ leaves $\Omp$. The work rate of the traction acting on that face
+  is $\int_{\Gf}\left(\bsig(\bu^{+})\nhat\right)\cdot\dot\bu^{+}\dd s$.
+\item \emph{Side $\Omm$.} Its outward normal on $\Gf$ is $-\nhat$. The work
+  rate is $\int_{\Gf}\left(\bsig(\bu^{-})(-\nhat)\right)\cdot\dot\bu^{-}\dd s
+  =-\int_{\Gf}\left(\bsig(\bu^{-})\nhat\right)\cdot\dot\bu^{-}\dd s$.
+\item \emph{Sum.} By \eqref{eq:cont-tcont} both prefactors are the same
+  vector $\bT$, so the sum is
+  $\int_{\Gf}\bT\cdot(\dot\bu^{+}-\dot\bu^{-})\dd s=\int_{\Gf}\bT\cdot\jump{\dot\bu}\dd s$.
+\end{itemize}
+For the second statement split both vectors into normal and tangential
+parts: $\bT_{\mathrm{tot}}=\btau-\sn\nhat$ by \eqref{eq:cont-Ttot}, and
+$\jump{\dot\bu}=\bV-\Vg\nhat$ by \eqref{eq:not-rates}. The cross terms
+vanish because $\btau\cdot\nhat=\bV\cdot\nhat=0$, leaving
+$\btau\cdot\bV+(-\sn)(-\Vg)=\btau\cdot\bV+\sn\Vg$.
+\end{proof}
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[>=Stealth, scale=1.0]
+  \fill[blue!6] (-3.5,0.15) rectangle (3.5,1.7);
+  \fill[orange!8] (-3.5,-1.7) rectangle (3.5,-0.15);
+  \draw[thick] (-3.5,0.15) -- (3.5,0.15);
+  \draw[thick] (-3.5,-0.15) -- (3.5,-0.15);
+  \node at (-3,1.3) {$\Omp$}; \node at (-3,-1.45) {$\Omm$};
+  \draw[->, very thick] (-1.2,0.95) -- (-1.2,0.25) node[midway, left, font=\footnotesize] {outward of $\Omp$: $+\nhat$};
+  \draw[->, very thick] (1.2,-0.95) -- (1.2,-0.25) node[midway, right, font=\footnotesize] {outward of $\Omm$: $-\nhat$};
+  \node[font=\footnotesize] at (2.6,1.1) {$\int(\bsig^{+}\nhat)\cdot\dot\bu^{+}$};
+  \node[font=\footnotesize] at (-0.9,-1.25) {$-\int(\bsig^{-}\nhat)\cdot\dot\bu^{-}$};
+\end{tikzpicture}
+\caption{The two surface integrals in the proof of \cref{lem:cont-conj}.
+The outward normals of the two sides are opposite, so the second integral
+carries a minus sign, and the two together give the jump.}
+\label{fig:cont-conj}
+\end{figure}
+
+\paragraph{The sign that follows.} Friction turns mechanical work into heat
+and never the other way. At a sliding point with $g=0$ this means
+$\btau\cdot\bV\le0$, with equality only when $\bV=\vect 0$. So the shear
+traction points against the slip rate,
+\begin{equation}
+  \boxed{\ \btau=-\,\tau\,\hat\bV\quad\text{when }V>0 ,\ }
+  \label{eq:cont-antipar}
+\end{equation}
+which is \eqref{eq:not-antiparallel}. Two consequences are used in every
+later chapter.
+\begin{itemize}
+\item The prestress shear $\btau_0$ points against the slip it drives, so
+  its work rate $-\btau_0\cdot\bV=|\btau_0|\,V\ge0$ (for slip along
+  $-\hat\btau_0$) is a \emph{source} of energy (\cref{sec:cont-energy}).
+\item Two effects respond to $V$ with the same sign. First, slip relieves
+  the load that drives it: the waves a slipping fault sends out add
+  $+\tfrac12Z_s\bV$ to the traction (\cref{sec:cont-qd}), a term along
+  $+\hat\bV$ that \emph{reduces} the magnitude of the anti-parallel
+  $\btau$. Second, the frictional strength $\snlaw f+c_0$ does not decrease
+  with $V$: it strictly increases for rate-and-state, because
+  $\partial f/\partial V>0$ \eqref{eq:cont-fprops} and $\snlaw>0$, and it
+  does not depend on $V$ for slip weakening \eqref{eq:cont-lsw}. The load
+  magnitude is therefore split between a non-decreasing strength and a
+  strictly increasing relief, so it fixes exactly one $V$ (for slip
+  weakening the relief alone fixes it). The QD fault
+  equation \eqref{eq:cont-qd-fault} has this form with the relief rate
+  $\eta>0$, and the discrete closure of \cref{ch:dynamic} has it with the
+  impedance $\gamma>0$.
+\end{itemize}
 
 \section{Friction laws}
-Regularised rate-and-state and the ageing law; properties $f(0,\psi)=0$, $\partial_V f>0$ (no stick state, stiff); slip weakening and strong rate weakening as alternatives.
+\label{sec:cont-friction}
+
+At a sliding point the magnitude of the shear traction equals the
+frictional strength,
+\begin{equation}
+  \tau=\snlaw\,f+c_0,
+  \label{eq:cont-strength}
+\end{equation}
+where $\snlaw$ is the normal stress the law sees (in this chapter
+$\snlaw=\sn$) and $c_0$ is a cohesion, zero except in some slip-weakening
+benchmarks. The code has two friction coefficients, rate-and-state
+\eqref{eq:cont-rsf} and linear slip weakening \eqref{eq:cont-lsw}, and
+three state laws for rate-and-state: ageing, plain slip, and slip with
+strong rate weakening.
+
+\subsection{Regularised rate-and-state friction with the ageing and plain slip laws}
+
+\paragraph{The law.} The friction coefficient depends on the slip rate and
+on a state variable $\psi$:
+\begin{equation}
+  \boxed{\ f(V,\psi)=a\,\operatorname{asinh}\!\left[\frac{V}{2V_0}\,e^{\psi/a}\right] .\ }
+  \label{eq:cont-rsf}
+\end{equation}
+\begin{itemize}
+\item For $V\gg 2V_0e^{-\psi/a}$, $\operatorname{asinh}\varpi\approx\ln 2\varpi$ gives
+  $f\approx\psi+a\ln(V/V_0)$: the classical Dieterich--Ruina form, in which
+  $\psi$ is the friction at $V=V_0$ and $a$ the direct effect.
+\item The $\operatorname{asinh}$ form (Rice and Ben-Zion; Lapusta \emph{et
+  al.}) is defined down to $V=0$, where the classical form goes to
+  $-\infty$. It is the form the SCEC SEAS benchmarks specify.
+\end{itemize}
+
+\paragraph{Properties used later.} Write $\varpi=\tfrac{V}{2V_0}e^{\psi/a}$.
+\begin{equation}
+  f(0,\psi)=0,
+  \qquad
+  \frac{\partial f}{\partial V}=\frac{a}{\sqrt{1+\varpi^{2}}}\,\frac{\varpi}{V}>0
+  \ \ (V>0),
+  \qquad
+  \frac{\partial f}{\partial V}\Big|_{V\to0}=\frac{a}{2V_0}\,e^{\psi/a}.
+  \label{eq:cont-fprops}
+\end{equation}
+\begin{itemize}
+\item $V\mapsto\snlaw f(V,\psi)$ is continuous, strictly increasing and
+  starts at zero. So there is no stick state and no kink: for every shear
+  traction there is exactly one slip rate. This is what lets the code solve
+  for $V$ with a bracketing root-finder (Brent) in every regime.
+\item The slope at $V\to0$ is finite but huge: $e^{\psi/a}=e^{60}$ for the
+  typical $\psi=0.6$, $a=0.01$. A locked fault point is therefore not
+  stuck but creeping at a tiny rate, and the law is very stiff there. This
+  stiffness is why the QD phase needs an adaptive time step and why the
+  root-find works in $\log V$.
+\end{itemize}
+
+\paragraph{The ageing law.} The state evolves with slip and time:
+\begin{equation}
+  \boxed{\ \dot\psi=\frac{bV_0}{\Dc}\left[e^{(f_0-\psi)/b}-\frac{V}{V_0}\right] .\ }
+  \label{eq:cont-ageing}
+\end{equation}
+This is the classical ageing law $\dot\theta=1-V\theta/\Dc$ written for
+$\psi=f_0+b\ln(V_0\theta/\Dc)$. The change of variable, step by step:
+\begin{itemize}
+\item From the definition, $\theta=(\Dc/V_0)\,e^{(\psi-f_0)/b}$, and
+  $\dot\psi=b\,\dot\theta/\theta$.
+\item Insert the ageing law:
+  $\dot\psi=b\left(\dfrac1\theta-\dfrac{V}{\Dc}\right)$.
+\item Insert $1/\theta=(V_0/\Dc)\,e^{(f_0-\psi)/b}$:
+  $\dot\psi=\dfrac{bV_0}{\Dc}\left[e^{(f_0-\psi)/b}-\dfrac{V}{V_0}\right]$.
+\end{itemize}
+The code integrates $\psi$, not $\theta$, because $\theta$ ranges over many
+orders of magnitude in a cycle while $\psi$ stays of order one.
+
+\paragraph{Steady state.} Setting $\dot\psi=0$ gives
+\begin{equation}
+  \psi^{\mathrm{DR}}_{\mathrm{ss}}(V)=f_0-b\ln\frac{V}{V_0},
+  \qquad
+  f^{\mathrm{DR}}_{\mathrm{ss}}(V)\approx f_0-(b-a)\ln\frac{V}{V_0},
+  \label{eq:cont-ss-dr}
+\end{equation}
+where the second form uses \eqref{eq:cont-rsf} for $V\gg 2V_0e^{-\psi/a}$.
+So $a-b<0$ is velocity weakening (the region that can nucleate
+earthquakes) and $a-b>0$ velocity strengthening.
+
+\paragraph{The plain slip law.} The code also offers the slip law towards
+the same steady state,
+\begin{equation}
+  \dot\psi=-\frac{V}{\Dc}\left(\psi-\psi^{\mathrm{DR}}_{\mathrm{ss}}(V)\right),
+  \label{eq:cont-slip-law}
+\end{equation}
+selected by \code{StateLaw::Slip}. Units: $V/\Dc$ is in 1/s and $\psi$ is
+dimensionless, so $\dot\psi$ is in 1/s, as in \eqref{eq:cont-ageing}. Unlike the ageing law, the state does
+not evolve when $V=0$.
+
+\subsection{Rate-and-state with the slip law and strong rate weakening}
+
+Used by TPV104-type set-ups. The friction coefficient is the same
+\eqref{eq:cont-rsf}; the state follows the slip law towards a steady state
+that weakens strongly above a slip rate $\Vw$:
+\begin{equation}
+  \dot\psi=-\frac{V}{\Dc}\left(\psi-\psi^{\mathrm{SRW}}_{\mathrm{ss}}(V)\right),
+  \qquad
+  \psi^{\mathrm{SRW}}_{\mathrm{ss}}=a\ln\!\left[\frac{2V_0}{V}\sinh\frac{f^{\mathrm{SRW}}_{\mathrm{ss}}(V)}{a}\right],
+  \label{eq:cont-srw}
+\end{equation}
+\begin{equation}
+  f^{\mathrm{SRW}}_{\mathrm{ss}}(V)=f_w+\frac{f_{\mathrm{LV}}(V)-f_w}{\left(1+(V/\Vw)^{8}\right)^{1/8}},
+  \qquad
+  f_{\mathrm{LV}}(V)=\max\!\left(0,\ f_0-(b-a)\ln\frac{V}{V_0}\right),
+  \label{eq:cont-srw-fss}
+\end{equation}
+with $f_w$ the fully weakened friction coefficient. The floor at zero in
+$f_{\mathrm{LV}}$ keeps the coefficient non-negative at very high $V$.
+Here $\psi^{\mathrm{SRW}}_{\mathrm{ss}}$ is chosen so that
+$f(V,\psi^{\mathrm{SRW}}_{\mathrm{ss}})=f^{\mathrm{SRW}}_{\mathrm{ss}}(V)$
+exactly under \eqref{eq:cont-rsf}: invert
+$f=a\operatorname{asinh}[\tfrac{V}{2V_0}e^{\psi/a}]$ for $\psi$.
+
+\subsection{Linear slip weakening}
+
+Used by TPV5/TPV205-type set-ups. The coefficient depends only on the
+slip magnitude $D=|\bdelta|$,
+\begin{equation}
+  f(D)=\fs-(\fs-\fd)\,\min\!\left(\frac{D}{\Dc},1\right),
+  \label{eq:cont-lsw}
+\end{equation}
+and \eqref{eq:cont-strength} is an inequality with a stick branch:
+\begin{equation}
+  \tau\le\snlaw f(D)+c_0 \ \text{ if } V=0,
+  \qquad
+  \btau=-\left(\snlaw f(D)+c_0\right)\hat\bV \ \text{ if } V>0 .
+  \label{eq:cont-lsw-stick}
+\end{equation}
+For slip in a fixed direction $D$ equals the slip path $\int_0^tV\dd t'$;
+if the slip direction turns, $|\bdelta|$ is smaller than the path, and the
+manual follows the code, which uses $|\bdelta|$. The code evaluates $D$ at
+the start of each time step, $D=|\bdelta^{n}|$ (\code{slip\_abs}), as
+\cref{ch:dynamic} shows. Unlike rate-and-state, this law is nonsmooth at
+$V=0$. The friction closure
+of \cref{ch:dynamic} is written as a projection so that both kinds of law
+fit behind one interface.
 
 \section{Energy balance}
-Kinetic energy $E_{\mathrm{kin}}=\tfrac12\int_\Om\rho|\dot\bu|^2$ and elastic energy $E_{\mathrm{el}}=\tfrac12\int_\Om\bsig(\bu):\beps(\bu)$ (both defined there); $\tfrac{d}{dt}(E_{\mathrm{kin}}+E_{\mathrm{el}})$ = prestress work $-$ frictional heat; no radiation sink in the full model.
+\label{sec:cont-energy}
+
+The energy identity is the target the discretisation of \cref{ch:dynamic}
+must reproduce, and it shows which terms in a fault condition are physical.
+
+\paragraph{Derivation.} Treat $\Omp$ and $\Omm$ as a partition of
+$\Om\setminus\Gf$. If the fault does not cut the domain in two, extend it
+by a surface across which $\bu$ does not jump; that surface adds no term,
+because $\jump{\dot\bu}=\vect 0$ on it. Dot \eqref{eq:cont-mom} with
+$\dot\bu$ and integrate over $\Omp$ and $\Omm$ separately.
+\begin{itemize}
+\item \emph{Left side.} $\int\rho\,\ddot\bu\cdot\dot\bu
+  =\dfrac{\mathrm d}{\mathrm dt}\,\tfrac12\int_\Om\rho|\dot\bu|^2
+  =\dfrac{\mathrm d}{\mathrm dt}E_{\mathrm{kin}}$.
+\item \emph{Right side, by parts on each side.}
+  $\int(\nabla\cdot\bsig)\cdot\dot\bu
+  =-\int\bsig:\nabla\dot\bu+\int_{\partial}(\bsig\nout)\cdot\dot\bu$.
+\item \emph{Volume term.} $\bsig$ is symmetric, so
+  $\bsig:\nabla\dot\bu=\bsig:\beps(\dot\bu)$, and because $\CC$ is symmetric,
+  $\bsig(\bu):\beps(\dot\bu)=\tfrac12\tfrac{\mathrm d}{\mathrm dt}\bsig(\bu):\beps(\bu)$.
+  So the volume term is $-\dfrac{\mathrm d}{\mathrm dt}E_{\mathrm{el}}$.
+\item \emph{Surface terms.} On $\GN$ the traction is zero
+  \eqref{eq:cont-bcN}. On $\GD$ the velocity is $\dot\bu_D$. On $\GA$,
+  \eqref{eq:cont-bcA}. On $\Gf$, \cref{lem:cont-conj} gives
+  $\int_{\Gf}\bT\cdot\jump{\dot\bu}$.
+\end{itemize}
+Collecting,
+\begin{equation}
+  \frac{\mathrm d}{\mathrm dt}\left(E_{\mathrm{kin}}+E_{\mathrm{el}}\right)
+  =\int_{\GD}(\bsig\nout)\cdot\dot\bu_D
+  -\int_{\GA}\rho\left(c_p\,\dot u_n^2+c_s|\dot\bu_t|^2\right)
+  +\int_{\Gf}\bT\cdot\jump{\dot\bu},
+  \label{eq:cont-energy-raw}
+\end{equation}
+with $\dot u_n=\nout\cdot\dot\bu$ and $\dot\bu_t=(\vect I-\nout\otimes\nout)\dot\bu$
+on the absorbing wall. Every term is a power, in W (in W/m for a 2D
+model).
+
+\paragraph{The fault term.} Write $\bT=\bT_{\mathrm{tot}}-\bT_0$ and use
+\cref{lem:cont-conj} with $g=0$ (A4):
+$\int_{\Gf}\bT\cdot\jump{\dot\bu}=\int_{\Gf}\btau\cdot\bV-\int_{\Gf}\btau_0\cdot\bV$.
+At a sliding point \eqref{eq:cont-antipar} and \eqref{eq:cont-strength} give
+$\btau\cdot\bV=-(\snlaw f+c_0)V$. So
+\begin{equation}
+  \boxed{\
+  \frac{\mathrm d}{\mathrm dt}\left(E_{\mathrm{kin}}+E_{\mathrm{el}}\right)
+  =\underbrace{\int_{\GD}(\bsig\nout)\cdot\dot\bu_D}_{\text{loading}}
+  \;\underbrace{-\int_{\GA}\rho\left(c_p\dot u_n^2+c_s|\dot\bu_t|^2\right)}_{\text{radiated out}\ \le 0}
+  \;\underbrace{-\int_{\Gf}\btau_0\cdot\bV}_{\text{prestress work}}
+  \;\underbrace{-\int_{\Gf}\left(\snlaw f+c_0\right)V}_{\text{frictional heat}\ \le0}
+  \ }
+  \label{eq:cont-energy}
+\end{equation}
+
+\paragraph{What it says.}
+\begin{itemize}
+\item There are exactly two fault terms: the work of the prestress, which
+  drives rupture, and frictional heating. Heating is never positive
+  because $f\ge0$, $\snlaw\ge0$ (the fault is in compression) and
+  $c_0\ge0$.
+\item There is \emph{no radiation term on the fault}. Waves that leave the
+  fault carry energy into the body, where it stays in
+  $E_{\mathrm{kin}}+E_{\mathrm{el}}$ until it reaches an absorbing wall.
+  A discrete fault condition that adds a damping term $-\eta V^2$ on the
+  fault, on top of the waves the bulk already carries, counts radiation
+  twice. \Cref{ch:dynamic} shows that the Nitsche closure's $\gamma$ is not
+  such a term, and \cref{sec:cont-qd} shows why the QD model needs one.
+\end{itemize}
 
 \section{The quasi-dynamic model}
-Removing $\rho\ddot\bu$ and adding $\eta V$; what the approximation loses (wave-mediated stress transfer); $\eta=Z_s/2$ as the instantaneous response of a plane S wave leaving the fault at normal incidence (exact in that sense only, not a fit).
+\label{sec:cont-qd}
+
+\paragraph{The approximation.} Between earthquakes the slip rates are tiny
+and inertia is negligible. The QD model deletes $\rho\ddot\bu$ from
+\eqref{eq:cont-mom}:
+\begin{equation}
+  \nabla\cdot\bsig(\bu)=\vect 0\quad\text{in }\Om\setminus\Gf,
+  \label{eq:cont-static}
+\end{equation}
+with the same boundary and fault conditions. At each instant the body is in
+static equilibrium with the current slip. This is the only change in the
+bulk, so both phases discretise the bulk with the same SIPG bilinear form
+(\cref{ch:dynamic,ch:qd}); the code builds it in two objects, one per
+phase.
+
+\paragraph{What is lost.} With \eqref{eq:cont-static} a change of slip changes
+the stress everywhere at once. In the full model the change travels with
+the waves, and the fault point that slips first feels, for a short time,
+only the stress carried by its own outgoing waves. Deleting inertia removes
+that local, instantaneous resistance, so a QD fault with friction alone
+would accelerate without bound once it becomes unstable.
+
+\paragraph{The radiation-damping term.} The QD model puts the lost
+resistance back with the response of the simplest wave field: a plane S
+wave leaving a planar fault that slips at a uniform rate $V$
+(\cref{fig:cont-rad}).
+\begin{itemize}
+\item By symmetry the two faces move in opposite directions with half the
+  slip rate each: $\dot\bu^{+}=+\tfrac12\bV$ and $\dot\bu^{-}=-\tfrac12\bV$.
+\item In $\Omp$ the wave travels in the direction $-\nhat$ (away from the
+  fault). With $x_n=\bx\cdot\nhat$, it is $\bu=\vect\Phi(t+x_n/c_s)$ for a
+  tangential profile $\vect\Phi$. The traction on a plane with normal
+  $\nhat$ is then $\mu\,\partial\bu/\partial x_n=(\mu/c_s)\vect\Phi'=Z_s\dot\bu$
+  (Pa: $\mu$ in Pa times $\dot\bu/c_s$, dimensionless). On the fault
+  face this is $Z_s\dot\bu^{+}=\tfrac12 Z_s\bV$.
+\item In $\Omm$ the wave travels along $+\nhat$: $\bu=\vect\Phi(t-x_n/c_s)$
+  and $\mu\,\partial\bu/\partial x_n=-Z_s\dot\bu$. On the face this is
+  $-Z_s\dot\bu^{-}=\tfrac12 Z_s\bV$. The two sides agree, as
+  \eqref{eq:cont-tcont} requires.
+\end{itemize}
+So the waves add $\tfrac12Z_s\bV$ to the traction: a term along $+\bV$,
+i.e.\ against the anti-parallel friction traction. Write
+$\btau=\btau^{\mathrm{qs}}+\eta\bV$, with $\btau^{\mathrm{qs}}$ the
+quasi-static traction from \eqref{eq:cont-static} and
+\begin{equation}
+  \boxed{\ \eta=\frac{Z_s}{2}=\frac{\mu}{2c_s} .\ }
+  \label{eq:cont-eta}
+\end{equation}
+Inserting into the friction condition $\btau=-\snlaw f\,\hat\bV$ gives the
+QD fault equation
+\begin{equation}
+  \boxed{\ \btau^{\mathrm{qs}}=-\left(\snlaw f(V,\psi)+\eta V\right)\hat\bV,
+  \qquad\text{i.e.}\qquad
+  |\btau^{\mathrm{qs}}|=\snlaw f(V,\psi)+\eta V .\ }
+  \label{eq:cont-qd-fault}
+\end{equation}
+
+\paragraph{Two different materials.} The derivation above assumes the
+same $Z_s$ on both sides. With $Z_s^{+}\ne Z_s^{-}$ the face velocities
+differ: traction continuity gives $Z_s^{+}\dot\bu^{+}=-Z_s^{-}\dot\bu^{-}=\bT_{\mathrm{rad}}$,
+and $\dot\bu^{+}-\dot\bu^{-}=\bV$ then gives
+\begin{equation}
+  \bT_{\mathrm{rad}}=\frac{Z_s^{+}Z_s^{-}}{Z_s^{+}+Z_s^{-}}\,\bV ,
+  \label{eq:cont-eta-bimat}
+\end{equation}
+which reduces to $\tfrac12Z_s\bV$ for equal impedances. Units: the
+impedance ratio is in Pa\,s/m and $\bV$ in m/s, so $\bT_{\mathrm{rad}}$ is
+in Pa. The code computes
+$\eta=\mu/(2c_s)$ from one set of material constants
+(\code{BP5Params::eta}, \code{BP2Params::eta}); the QD benchmarks it runs
+are homogeneous, so \eqref{eq:cont-eta} is exact for them.
+
+\paragraph{How exact $\eta$ is.} \eqref{eq:cont-eta} is the exact
+instantaneous response of a planar fault to a uniform change of slip rate:
+the plane S wave at normal incidence. It is not a fitted value. It is
+approximate for everything else: non-uniform slip, later times when waves
+from other parts of the fault arrive, and P waves (absent here because a
+uniform tangential slip radiates no P wave). In the energy balance the QD
+model has the extra fault term $-\int_{\Gf}\eta V^2\le0$, which stands in for
+the radiated energy that \eqref{eq:cont-energy} keeps in the bulk. That
+term is right for the QD model and would be double counting in the full
+model.
+
+\begin{figure}[ht]
+\centering
+\begin{tikzpicture}[>=Stealth, scale=1.0]
+  \fill[blue!6] (-3.5,0) rectangle (3.5,1.9);
+  \fill[orange!8] (-3.5,-1.9) rectangle (3.5,0);
+  \draw[very thick] (-3.5,0) -- (3.5,0);
+  \node at (-3.0,1.5) {$\Omp$}; \node at (-3.0,-1.5) {$\Omm$};
+  \draw[->, thick, blue!60!black] (-1.4,0.25) -- (-0.2,0.25) node[right, font=\footnotesize] {$\tfrac12\bV$};
+  \draw[->, thick, orange!70!black] (-0.2,-0.25) -- (-1.4,-0.25) node[left, font=\footnotesize] {$-\tfrac12\bV$};
+  \foreach \y in {0.7,1.05,1.4} \draw[gray] (0.8,\y) -- (3.2,\y);
+  \foreach \y in {-0.7,-1.05,-1.4} \draw[gray] (0.8,\y) -- (3.2,\y);
+  \draw[->, thick] (2.0,0.6) -- (2.0,1.7) node[right, font=\footnotesize] {S front, speed $c_s$};
+  \draw[->, thick] (2.0,-0.6) -- (2.0,-1.7) node[right, font=\footnotesize] {S front};
+  \node[font=\footnotesize, align=center] at (0,-2.4) {added traction on both faces: $\tfrac12 Z_s\bV$, so $\eta=Z_s/2=\mu/(2c_s)$};
+\end{tikzpicture}
+\caption{Radiation damping. A uniform jump in slip rate sends a plane S wave
+into each side; each face moves at half the slip rate, and the wave's
+traction $Z_s\times$(face velocity) is the term the QD model adds back.}
+\label{fig:cont-rad}
+\end{figure}
+
+\paragraph{Summary of the two models.}
+\begin{center}
+\small
+\renewcommand{\arraystretch}{1.25}
+\begin{tabular}{@{}p{0.2\linewidth}p{0.36\linewidth}p{0.36\linewidth}@{}}
+\toprule
+ & Full (dynamic) model & Quasi-dynamic model \\
+\midrule
+Bulk & $\rho\ddot\bu=\nabla\cdot\bsig(\bu)$ & $\nabla\cdot\bsig(\bu)=\vect 0$ \\
+Fault, sliding & $\btau=-\snlaw f\,\hat\bV$ & $\btau^{\mathrm{qs}}=-(\snlaw f+\eta V)\hat\bV$ \\
+Radiation & carried by waves in the bulk & $\eta V$ on the fault \\
+State & $\dot\psi$ by \eqref{eq:cont-ageing}, \eqref{eq:cont-slip-law} or \eqref{eq:cont-srw} & the same \\
+\bottomrule
+\end{tabular}
+\end{center}
