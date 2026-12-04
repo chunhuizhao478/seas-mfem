@@ -2,7 +2,7 @@
 title: "3D UCERF: decision log"
 feature: ucerf-3d
 branch: fully-dynamic-fault-opening-3d
-updated: 2026-12-02
+updated: 2026-12-03
 ---
 
 # 3D UCERF: decision log
@@ -102,4 +102,4 @@ The pilot covers the QD stage solve; D-01 and D-02 are the plan-level entries it
 - **Decision:** PCG against MUMPS on 3D BP5 is judged by (vector difference) / (vector size) per fault field over 50 fixed steps, bound 1e-8.
 - **Why:** a per-column relative compare fails on near-zero dip columns (2e-8) without saying anything about accuracy.
 - **Decided by:** Andy, "approve the Q1.5 commit" (12-01 8:00 pm).
-- **Code:** 1c845d5c. **Doc:** implementation/qd-stage-solve.md 4. **Status:** active. Vista 1187633 ($p=1$, CPU) passes at 1.02e-10. Horizon 116949 (28b6f40e) passes at $p=1$ on 1 and 4 GPUs (3.67e-11, 3.44e-11) and in the 5-step $p=2$ smoke (2.54e-12); the 50-step $p=2$ runs are still to come. Sources: `/mnt/project-files/ucerf-3d/q1-5-jobs-1187633-115873/README.md`, `/mnt/project-files/ucerf-3d/q1-5-job-116949/README.md`.
+- **Code:** 1c845d5c. **Doc:** implementation/qd-stage-solve.md 4. **Status:** active. Vista 1187633 ($p=1$, CPU) passes at 1.02e-10. Horizon 116949 (28b6f40e) passes at $p=1$ on 1 and 4 GPUs (3.67e-11, 3.44e-11) and in the 5-step $p=2$ smoke (2.54e-12). Final runs at 0e94e1a1, 50 fixed steps: Vista 1190636 passes at $p=1$ (2.26e-11) and $p=2$ (5.71e-11) on 576 ranks; Horizon 117055 passes at $p=2$ on 1 and 4 GPUs (1.17e-10). Sources: `/mnt/project-files/ucerf-3d/q1-5-jobs-1187633-115873/README.md`, `/mnt/project-files/ucerf-3d/q1-5-job-116949/README.md`, `/mnt/project-files/ucerf-3d/q1-5-jobs-117055-1190636/README.md`.

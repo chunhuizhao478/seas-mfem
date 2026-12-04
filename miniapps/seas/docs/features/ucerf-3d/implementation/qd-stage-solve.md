@@ -4,7 +4,7 @@ feature: ucerf-3d
 kind: implementation
 branch: fully-dynamic-fault-opening-3d
 doc_revision: 1
-updated: 2026-12-02
+updated: 2026-12-03
 ---
 
 
@@ -270,7 +270,7 @@ copy U's values to h (skip if they share memory)
 | U-Q4 | checkpoint restart, 1 rank | global and checkpoint files byte-identical; PCG lines of steps 4 to 6 identical | Q1.3 review |
 | U-Q5 | GPU (hypre on device) against host | Horizon job 113841: 39 pass, 0 fail (cycle gate 1e-10 on 20 fixed steps) | `ucerf-3d/q1-4c-job-113841/README.md` |
 | V-Q5t | time of one stage, T-bend, 1 GPU | 23.2 ms (solve 97.8 %); 4 host ranks 516 ms | job 115315, `ucerf-3d/q1-4d-job-115315/README.md` |
-| S-Q1 | 50 QD steps of 3D BP5 1000 m, PCG against MUMPS | cloud $p=1$, 4 ranks: 6.5e-11 at tol 1e-12 (gate 1e-8). Vista 1187633 (0f766ea4), $p=1$, 576 ranks: PASS, 1.02e-10. Horizon 115873 (0f766ea4): FAIL, slip and state of $t=0$ in every output row. Horizon 116949 (28b6f40e), GPU, `l1_jacobi`: $p=1$ PASS on 1 GPU (3.67e-11; 21.0 iterations, 0.046 s per solve) and 4 GPUs (3.44e-11; 0.078 s); $p=2$ 5-step smoke PASS on 1 GPU (2.54e-12; 94.2 iterations, 0.76 s per solve); $p=2$ 50 steps not run yet (needs its own job) | Q1.5 review; `ucerf-3d/q1-5-jobs-1187633-115873/README.md`; `ucerf-3d/q1-5-job-116949/README.md` |
+| S-Q1 | 50 QD steps of 3D BP5 1000 m, PCG against MUMPS | cloud $p=1$, 4 ranks: 6.5e-11 at tol 1e-12 (gate 1e-8). Vista 1187633 (0f766ea4), $p=1$, 576 ranks: PASS, 1.02e-10. Horizon 115873 (0f766ea4): FAIL, slip and state of $t=0$ in every output row. Horizon 116949 (28b6f40e), GPU, `l1_jacobi`: $p=1$ PASS on 1 GPU (3.67e-11; 21.0 iterations, 0.046 s per solve) and 4 GPUs (3.44e-11; 0.078 s); $p=2$ 5-step smoke PASS on 1 GPU (2.54e-12; 94.2 iterations, 0.76 s per solve). Final runs at 0e94e1a1, 50 fixed steps, all PASS: Vista 1190636, 576 ranks: $p=1$ 2.26e-11 (13.5 iterations, 0.113 s per solve), $p=2$ 5.71e-11 (41.0 iterations, 0.602 s); Horizon 117055, $p=2$: 1.17e-10 on 1 GPU (64.3 iterations, 0.529 s) and on 4 GPUs (64.3 iterations, 0.317 s) | Q1.5 review; `ucerf-3d/q1-5-jobs-1187633-115873/README.md`; `ucerf-3d/q1-5-job-116949/README.md`; `ucerf-3d/q1-5-jobs-117055-1190636/README.md` |
 
 The S-Q1 fixed step is set from the adaptive run since 28b6f40e: `FIXED_DT=auto` takes `FIXED_DT_FACTOR` (0.5) times the smallest step the adaptive MUMPS run took ([`FIXED_DT` · `test_qd_pcg_bp5.sh:190`](../../../../tests/ucerf3d/test_qd_pcg_bp5.sh#L190)). Measured in job 116949: at $p=2$ the adaptive run rejects 0.01 s and takes 2.623e-3 s first, so the old fixed 0.01 s was about 4 times too large; with 1.31e-3 s both $p=2$ MUMPS references finish. At $p=1$ the rule gives 2.81e-3 s.
 
@@ -278,9 +278,10 @@ Paths are under `/mnt/project-files/`. Test sources: `miniapps/seas/tests/ucerf3
 
 ## 5. Open points
 
-- **Constant $C$ of the tolerance rule.** The rule assumes $C = 100$. Measured traction error / tol: `amg` up to 31; `aux_h1` with the default CPU smoother 56 at tol 1e-10 but 137 (shear) and 164 (normal) at 1e-12 (Q1.1 review); `aux_h1` + `l1_jacobi` 330 to 543 on GPU and 354 to 530 on the host (job 113841). So $C = 100$ fails for `aux_h1` + `l1_jacobi` (the GPU choice, since l1 Gauss-Seidel is refused there) already at tol 1e-10, and for `aux_h1` with the CPU smoother at 1e-12. Not yet changed.
-- **2 and 4 GPUs slower than 1** on the T-bend mesh (40 ms against 23 ms per stage), and per solve on 3D BP5 at $p=1$ with 4 GPUs (0.078 against 0.046 s, job 116949; the whole fixed run was still shorter on 4 GPUs, 43 s against 61 s). GPU-aware MPI was off; the cause is not measured.
-- **$p=2$ iterations on the GPU:** 94 per solve with `l1_jacobi` against 21 at $p=1$ (job 116949). Not yet compared with the CPU smoother at $p=2$; the Vista S-Q1 job gives that.
+- **Constant $C$ of the tolerance rule.** The rule assumes $C = 100$. Measured traction error / tol: `amg` up to 31; `aux_h1` with the default CPU smoother 56 at tol 1e-10 but 137 (shear) and 164 (normal) at 1e-12 (Q1.1 review); `aux_h1` + `l1_jacobi` 330 to 543 on GPU and 354 to 530 on the host (job 113841). So $C = 100$ fails for `aux_h1` + `l1_jacobi` (the GPU choice, since l1 Gauss-Seidel is refused there) already at tol 1e-10, and for `aux_h1` with the CPU smoother at 1e-12. In job 117055 the $p=2$ GPU runs at tol 1e-10 give a largest measure of 1.07e-8, just over the 1e-8 that the gate tolerance 1e-12 meets (reported only). Not yet changed.
+- **Several GPUs against 1.** 2 and 4 GPUs are slower than 1 on the T-bend mesh (40 ms against 23 ms per stage), and per solve on 3D BP5 at $p=1$ with 4 GPUs (0.078 against 0.046 s, job 116949; the whole fixed run was still shorter on 4 GPUs, 43 s against 61 s). At $p=2$ on 3D BP5 4 GPUs are faster than 1 (0.317 against 0.529 s per solve, job 117055). GPU-aware MPI was off; the cause is not measured.
+- **$p=2$ needs about 3 times the iterations of $p=1$** with either smoother, over 50 fixed steps of 3D BP5: CPU l1 Gauss-Seidel 41.0 against 13.5 (Vista 1190636); GPU `l1_jacobi` 64.3 against 21.0 (Horizon 117055, 116949). The GPU runs take 1.55 ($p=1$) and 1.57 ($p=2$) times the CPU iterations; the two sides differ in smoother, sweeps and partition (1 GPU against 576 ranks), so the smoother alone is not shown to be the cause. The 94 per solve of the 5-step smoke (job 116949) were the first steps only. Why $p=2$ needs 3 times the iterations is not measured.
+- **Rank pinning on Vista not measured.** The S-Q1 runs use `ibrun -n 576` on 4 full nodes and the ibrun banner prints no binding. No solve stalled in job 1190636 (seconds per solve per step: $p=1$ median 0.109, max 0.233; $p=2$ median 0.579, max 1.106; the largest are the first steps, which have the most iterations), but the CPU seconds are not shown to be the best Vista can do.
 - **`ts_atol` mixes units.** The integrator applies one absolute tolerance to slip (m) and to $\psi$ (dimensionless). The rule (T5.7) inherits that. Noted while writing this doc; not discussed before.
 - **Sensitivity bound (T5.4) assumes $x \gg 1$** in the friction law. True in every run so far by a wide margin, but not checked in the code.
 
