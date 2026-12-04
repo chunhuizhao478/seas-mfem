@@ -3709,6 +3709,52 @@ seas_nitsche_dyn_driver: $(NITSCHE_DYN_DRIVER_OBJ) $(SPATIAL_FRICTION_OBJ) \
 	    $(HDF5_LIBS)
 	$(SEAS_POST_LINK_DEDUP_RPATH)
 
+# Wave propagation W1 (wave plan rev7, section 5.4): the fault-free wave
+# driver.  Its own source and headers under wave/; the rupture driver and its
+# objects above are not touched.  Links the shared deck loader, the material
+# and the table reader that dynamic/nitsche_deck_fields.hpp refers to.
+WAVE_PROP_DRIVER_SRC = drivers/wave_prop_driver.cpp
+WAVE_PROP_DRIVER_OBJ = $(WAVE_PROP_DRIVER_SRC:.cpp=.o)
+WAVE_PROP_HEADERS = wave/wave_deck.hpp wave/wave_initial_field.hpp \
+                    domain/nitsche_wave_operator.hpp domain/nitsche_mass.hpp \
+                    domain/nitsche_sipg_operator.hpp solver/nitsche_cfl.hpp \
+                    spatial/code/spatial_friction.hpp dynamic/nitsche_deck_fields.hpp \
+                    dynamic/nitsche_table_material.hpp io/data_field_3d.hpp \
+                    dynamic/heterogeneous_material.hpp common/seas_device.hpp
+$(WAVE_PROP_DRIVER_OBJ): %.o: $(SRC)%.cpp $(SEAS_HEADERS) $(WAVE_PROP_HEADERS) \
+                           $(MFEM_LIB_FILE) $(CONFIG_MK)
+	@mkdir -p $(@D)
+	$(MFEM_CXX) $(MFEM_FLAGS) $(SEAS_INCLUDES) $(HDF5_INCFLAGS) $(TOML_FLAGS) -DSEAS_USE_MPI \
+	    -c $< -o $@
+
+seas_wave_prop_driver: $(WAVE_PROP_DRIVER_OBJ) $(SPATIAL_FRICTION_OBJ) \
+                       $(HETEROGENEOUS_MATERIAL_OBJ) $(DATA_FIELD_3D_OBJ)
+	$(MFEM_CXX) $(MFEM_LINK_FLAGS) -o $@ $(WAVE_PROP_DRIVER_OBJ) \
+	    $(SPATIAL_FRICTION_OBJ) $(HETEROGENEOUS_MATERIAL_OBJ) $(DATA_FIELD_3D_OBJ) \
+	    $(MFEM_LIBS) $(HDF5_LIBS)
+	$(SEAS_POST_LINK_DEDUP_RPATH)
+
+# Gates of the wave driver (W1): mesh writer, hand-loop reference, comparison;
+# run by tests/verification/run_wave_prop_gates.sh (make test-wave-prop).
+TEST_WAVE_PROP_SRC = tests/verification/test_wave_prop.cpp
+TEST_WAVE_PROP_OBJ = $(TEST_WAVE_PROP_SRC:.cpp=.o)
+$(TEST_WAVE_PROP_OBJ): %.o: $(SRC)%.cpp $(SEAS_HEADERS) wave/wave_initial_field.hpp \
+                         domain/nitsche_wave_operator.hpp domain/nitsche_mass.hpp \
+                         domain/nitsche_sipg_operator.hpp solver/nitsche_cfl.hpp \
+                         $(MFEM_LIB_FILE) $(CONFIG_MK)
+	@mkdir -p $(@D)
+	$(MFEM_CXX) $(MFEM_FLAGS) $(SEAS_INCLUDES) $(TOML_FLAGS) -DSEAS_USE_MPI -c $< -o $@
+
+seas_test_wave_prop: $(TEST_WAVE_PROP_OBJ) $(HETEROGENEOUS_MATERIAL_OBJ)
+	$(MFEM_CXX) $(MFEM_LINK_FLAGS) -o $@ $(TEST_WAVE_PROP_OBJ) \
+	    $(HETEROGENEOUS_MATERIAL_OBJ) $(MFEM_LIBS)
+	$(SEAS_POST_LINK_DEDUP_RPATH)
+
+.PHONY: test-wave-prop
+test-wave-prop: seas_wave_prop_driver seas_test_wave_prop
+	MPIRUN="$(MFEM_MPIEXEC)" NP_FLAG="$(MFEM_MPIEXEC_NP)" \
+	    bash tests/verification/run_wave_prop_gates.sh
+
 # Speed-next profiling (Chunhui Zhao, 2026-10-20): the same driver with debug
 # information (-g) for a sampling profiler (Linaro MAP, perf).  -g does not
 # change the generated code: jobs/vista_profiling/build_map_vista.sbatch

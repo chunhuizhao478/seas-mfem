@@ -1,7 +1,8 @@
-"""Figures of docs/features/cvmsi-wave (order benchmark).
+"""Figures of docs/features/cvmsi-wave (order benchmark, wave driver).
 
 Run from this folder:  python3 make_figs.py
-Writes fig1_benchmark_workflow.png, fig2_cost_model.png.  Sketches only: no data.
+Writes fig1_benchmark_workflow.png, fig2_cost_model.png, fig3_wave_driver_workflow.png,
+fig4_wave_box.png.  Sketches only: no data.
 """
 import matplotlib
 
@@ -65,6 +66,44 @@ def fig2():
     fig.savefig("fig2_cost_model.png", dpi=160, bbox_inches="tight")
 
 
+def fig3():
+    fig, ax = plt.subplots(figsize=(9.0, 3.0))
+    ax.set_xlim(0, 9); ax.set_ylim(0, 3.0); ax.axis("off")
+    box(ax, 0.1, 1.9, 1.9, 0.8, "wave deck\n(no fault tables)")
+    box(ax, 0.1, 0.3, 1.9, 0.8, "mesh: attributes for\nfree surface, absorbing")
+    box(ax, 2.5, 1.9, 1.9, 0.8, "LoadWaveDeck\nrefuse, complete, check", ORANGE)
+    box(ax, 2.5, 0.3, 1.9, 0.8, "material per element\nboundary lists", BLUE)
+    box(ax, 4.9, 1.1, 1.8, 0.8, "NitscheWaveOperator\nfault = none", BLUE)
+    box(ax, 7.1, 1.9, 1.8, 0.8, "step rule\n$\\Delta t$", BLUE)
+    box(ax, 7.1, 0.3, 1.8, 0.8, "central-difference\nloop, log, dump", ORANGE)
+    arrow(ax, 2.05, 2.3, 2.45, 2.3); arrow(ax, 2.05, 0.7, 2.45, 0.7)
+    arrow(ax, 3.45, 1.85, 3.45, 1.15)
+    arrow(ax, 4.45, 0.7, 5.0, 1.05); arrow(ax, 4.45, 2.3, 5.0, 1.95)
+    arrow(ax, 6.75, 1.7, 7.05, 2.1); arrow(ax, 8.0, 1.85, 8.0, 1.15)
+    fig.savefig("fig3_wave_driver_workflow.png", dpi=160, bbox_inches="tight")
+
+
+def fig4():
+    fig, ax = plt.subplots(figsize=(6.4, 3.2))
+    ax.set_xlim(0, 6.4); ax.set_ylim(0, 3.2); ax.axis("off")
+    ax.plot([1.0, 5.4], [2.5, 2.5], color=BLUE, lw=2.2)
+    ax.plot([1.0, 1.0, 5.4, 5.4], [2.5, 0.6, 0.6, 2.5], color=ORANGE, lw=2.2, ls="--")
+    ax.text(3.2, 2.72, "free surface $\\Gamma_{\\mathrm{free}}$: traction $= 0$", ha="center",
+            fontsize=9, color=BLUE)
+    ax.text(3.2, 0.28, "absorbing walls $\\Gamma_{\\mathrm{abs}}$: traction "
+            "$= -\\rho\\,(c_p v_n \\mathbf{n} + c_s \\mathbf{v}_t)$", ha="center", fontsize=9,
+            color=ORANGE)
+    ax.text(3.2, 1.6, "$\\Omega$: $\\rho\\,\\ddot{\\mathbf{u}} = \\nabla\\cdot\\sigma(\\mathbf{u})$",
+            ha="center", fontsize=11)
+    ax.annotate("", xy=(5.95, 1.4), xytext=(5.45, 1.4), arrowprops=dict(arrowstyle="-|>", color=GREY))
+    ax.text(5.98, 1.36, "$\\mathbf{n}$", fontsize=10)
+    ax.annotate("", xy=(4.9, 1.0), xytext=(4.2, 1.25), arrowprops=dict(arrowstyle="-|>", color=GREY))
+    ax.text(3.2, 1.02, "wave leaves", fontsize=8, color=GREY)
+    fig.savefig("fig4_wave_box.png", dpi=160, bbox_inches="tight")
+
+
 if __name__ == "__main__":
     fig1()
     fig2()
+    fig3()
+    fig4()

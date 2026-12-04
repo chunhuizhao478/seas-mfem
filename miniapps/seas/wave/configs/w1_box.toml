@@ -1,0 +1,41 @@
+# Wave driver, phase W1 (wave plan rev7): a box with a free surface on top and
+# absorbing walls elsewhere, no fault, no source.  The run starts from the
+# smooth displacement of [initial_condition] and lets it radiate.  Used by the
+# gates D-1 and GD0 (tests/verification/run_wave_prop_gates.sh), which pass the
+# mesh with --mesh and the order with --order.
+
+[meta]
+schema_version = 1
+description = "W1 box: free surface, absorbing walls, start displacement, no source"
+
+[problem]
+tag = "w1_box"
+
+[mesh]
+# written by: seas_test_wave_prop --write-mesh w1_box.mesh --n 2
+path = "w1_box.mesh"
+order = 5
+
+[material_constant_fallback]
+# granite of TPV205: vp 6000 m/s, vs 3464 m/s
+lambda = 32.03812032e9
+mu = 32.03812032e9
+rho = 2670.0
+
+[boundary]
+natural_attrs = [1]
+absorbing_attrs = [5]
+
+[numerics]
+cfl = 0.9
+
+[time]
+tfinal = 20.0
+dt_max = 1.0
+
+[output]
+output_dir = "out_w1_box"
+
+[initial_condition]
+kind = "box_sine"
+amplitude_m = [1.0, 0.5, -0.3]

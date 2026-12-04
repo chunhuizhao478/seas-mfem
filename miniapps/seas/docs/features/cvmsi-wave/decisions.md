@@ -70,3 +70,51 @@ The log starts with the order benchmark (K4); D-01 is the plan-level entry it re
 - **Alternatives:** none.
 - **Decided by:** Andy, 12-03 6:48 pm "submit the K4 Vista bound step table" (project memory note `seas-mfem-cvmsi-wave-k4-state`).
 - **Code:** 8163ffec. **Doc:** implementation/order-benchmark.md 4, 5. **Status:** active; D-06 stays active with its open point closed here.
+
+### D-08 · 2026-12-04 · The wave runs target order 5
+
+- **Decision:** the wave phases W1 to W7 are built and run at polynomial order $p = 5$, the order of the SeisSol reference run (SeisSol "order 6" counts the convergence order, which is polynomial degree 5). This closes the open choice of D-03, whose recommendation was $p = 4$.
+- **Why:** Andy's choice: the same order as SeisSol, so that the two codes are compared like for like on the Manhattan Beach case. Cost of the choice, from the K4 tables (implementation/order-benchmark.md, section 4; node-hours per cubic wavelength and period, ratios of the rounded table values): on a GPU node order 5 costs about 2.3 times order 4 at the target 1e-3 per period (4.3e-7 against 1.9e-7) and about 1.1 times at 1e-4 (1.1e-6 against 9.8e-7); on a CPU node 1.4 times at 1e-3 (1.46e-6 against 1.04e-6) and 0.69 times at 1e-4 (3.68e-6 against 5.30e-6).
+- **Alternatives:** $p = 4$ (cheapest on the GPU at both targets and on the CPU at 1e-3; D-03); $p = 6$ (needs the opt-in shared-memory layout with damping on the GPU).
+- **Decided by:** Andy, 12-04 10:05 am PST: "we should target on the same order SeisSol uses, p5" (project memory note `seas-mfem-cvmsi-wave-k4-state`).
+- **Code:** `wave/configs/w1_box.toml` (`order = 5`); the gates of W1 run orders 2 and 5. **Doc:** implementation/wave-driver.md 4. **Status:** active.
+
+### D-09 · 2026-12-04 · The wave deck goes through the shared loader with placeholders for the fault
+
+- **Decision:** `LoadWaveDeck` refuses the fault's tables in a wave deck, then hands the shared deck loader a completed copy with placeholder entries for what that loader insists on (`[meta] law`, an empty `[friction.slip_weakening]`, a zero `[stress]`, `[pore_pressure]`, `[velocity] use_sidecar = false`, a fault attribute that no boundary list holds). The copy is written as text, parsed again and compared with the tree before it is used.
+- **Why:** plan rev7, section 5.4, asks for both "reads the same deck format" and "refuses `[friction]`, `[stress]`, `[nucleation]`", and "the rupture driver is not edited". The shared loader (`spatial/code/spatial_friction.cpp`) stops without those tables (found when writing W1; the plan did not see it). The placeholders keep one parser for mesh, material, numerics, time and boundary, and leave the loader and every rupture run untouched. They are never read: the operator gets no fault setup, and the driver stops if a mesh face carries the placeholder attribute.
+- **Alternatives:** (a) a "no fault" switch in the shared loader: cleaner to read, but edits a file every rupture driver compiles, and touches about ten checks spread over 1 000 lines; a candidate for phase K5. (b) a second parser for the wave deck's material tables: duplicates the layered-material parsing.
+- **Decided by:** thread (implementation detail inside the approved plan); flagged for Andy with the W1 commit request.
+- **Code:** the commit of this entry (`wave/wave_deck.hpp`). **Doc:** implementation/wave-driver.md 3.1. **Status:** active.
+
+### D-10 · 2026-12-04 · W1 scope: matrix-free by default, two material kinds, every rank reads the mesh
+
+- **Decision:** in `seas_wave_prop_driver` (a) `--matrix-free` defaults to 1; the assembled product stays available with `--matrix-free 0` up to order 4 on the host; (b) W1 takes the constant and the layered material and refuses the 3-D table until phase W6; (c) every rank reads the mesh file and MFEM cuts it; (d) damping takes `kv_eta` only, with the rupture driver's default scaling; `kv_scale` and `kv_length` are not wave-deck keys.
+- **Why:** (a) order 5 exists only matrix-free, and it is the path K4 measured; the driver is new, so no earlier run changes. (b) the table's set-up code (frame, shared memory per node) lives inside the rupture driver's `main`; copying it now would add code that no W1 gate runs. (c) is the simplest correct set-up for the small gate meshes. (d) no gate of this driver runs the other scalings (independent review, re-check of 12-04).
+- **Alternatives:** (a) default 0 as in the rupture driver (would make the default refuse the target order); (b) copy the table set-up now; (c) the rupture driver's "rank 0 reads and sends the parts" set-up now.
+- **Decided by:** thread (implementation detail); flagged for Andy with the W1 commit request.
+- **Code:** the commit of this entry (`drivers/wave_prop_driver.cpp`). **Doc:** implementation/wave-driver.md 2.2, 5. **Status:** active; (b) and (c) are revisited in phase W6.
+
+### D-11 · 2026-12-04 · The constants C(p) get a copy in the wave driver's header
+
+- **Decision:** `kWaveCeig` in `wave/wave_deck.hpp` repeats the six constants of the step rule. With the rupture driver's `kCeig`, the benchmark test's `kCtable` and the gate helper's own copy this makes four.
+- **Why:** the rupture driver's table sits in that file's anonymous namespace, and the plan leaves the rupture driver unedited. Gate D-1 fails if the driver's and the helper's copies differ; nothing checks them against the other two (found by the independent review, `/mnt/project-files/reviews/cvmsi-w1-wave-driver-review-2026-12-04.md`).
+- **Alternatives:** one shared header included by all four: the right end state, but it edits the rupture driver and the benchmark test; planned with the port to the rupture branches (phase K5).
+- **Decided by:** thread (implementation detail); flagged for Andy with the W1 commit request.
+- **Code:** the commit of this entry. **Doc:** implementation/wave-driver.md 3.1, 5. **Status:** active until K5.
+
+### D-12 · 2026-12-04 · A start displacement as a deck table
+
+- **Decision:** the wave deck gets the table `[initial_condition]` with one kind, `"box_sine"` (theory/wave-driver.md T5.1). Without the table a run starts at rest.
+- **Why:** gate D-1 of plan rev7 needs "a fault-free box with initial displacement", and W1 has no source. A deck table keeps the gate on the driver's normal path (deck, loader, loop) with no test-only switch in the code.
+- **Alternatives:** a command-line flag for the test field; a test that links the driver's code as a library.
+- **Decided by:** thread (implementation detail); flagged for Andy with the W1 commit request.
+- **Code:** the commit of this entry (`wave/wave_initial_field.hpp`). **Doc:** implementation/wave-driver.md 2.1, 3.3. **Status:** active.
+
+### D-13 · 2026-12-04 · Gate D-1 is built with the hand loop in a new helper
+
+- **Decision:** gate D-1 compares the driver's final state with a hand loop in `seas_test_wave_prop --reference`, which repeats the loop of `TestVerletPin` in `seas_test_nitsche_p3` operation for operation on an operator it builds itself, without the driver's deck loader.
+- **Why:** plan rev7 words the gate as "the same U bit for bit as the hand loop of test_nitsche_p3". That loop lives inside a test function with its own box, its own walls (prescribed displacement) and no deck; the driver cannot run that case (a wave deck has free-surface and absorbing walls only). The helper keeps the loop and takes the driver's deck and mesh. `seas_test_nitsche_p3` itself still shows that this loop equals MFEM's solver bit for bit (T-09(d), gate D-2).
+- **Alternatives:** add a deck mode to `seas_test_nitsche_p3` (edits an existing test, against gate D-2's "unchanged").
+- **Decided by:** thread; it changes how a plan gate is built, so it needs Andy's acceptance with the W1 commit request (open).
+- **Code:** the commit of this entry (`tests/verification/test_wave_prop.cpp`). **Doc:** implementation/wave-driver.md 3.4, 4. **Status:** open: Andy's acceptance.
