@@ -2,7 +2,7 @@
 title: "CVM-SI wave propagation"
 feature: cvmsi-wave
 branch: scec-wave-propagation
-updated: 2026-12-02
+updated: 2026-12-04
 ---
 
 # CVM-SI wave propagation
@@ -24,7 +24,7 @@ Wave propagation from a point source through the SCEC CVM-SI velocity model (Los
 |---|---|---|---|
 | G0 | merge of the GPU dynamic branch | fe9a7e85 | to write |
 | K1 to K3 | general-order matrix-free kernels, step for p5 and p6, GPU checks, team layout | … 862dcd9b, 3c0fbb63, 8f5e1e7b | to write |
-| **K4** | **order benchmark, cost model, Vista rank diagnostic** | 3d5be583 … f6b539c8 | **[theory](theory/order-benchmark.md) · [implementation](implementation/order-benchmark.md)** |
+| **K4** | **order benchmark, cost model, Vista rank diagnostic** | 3d5be583 … 8163ffec | **[theory](theory/order-benchmark.md) · [implementation](implementation/order-benchmark.md)** |
 | K5, W1 to W7 | port to rupture branches, wave runs | not started | written with the code |
 
 Only K4 is written (the part in work when the docs rule started, 12-02). Earlier parts are not back-filled.

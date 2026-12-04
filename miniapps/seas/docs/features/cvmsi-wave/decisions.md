@@ -2,7 +2,7 @@
 title: "CVM-SI wave propagation: decision log"
 feature: cvmsi-wave
 branch: scec-wave-propagation
-updated: 2026-12-03
+updated: 2026-12-04
 ---
 
 # CVM-SI wave propagation: decision log
@@ -62,3 +62,11 @@ The log starts with the order benchmark (K4); D-01 is the plan-level entry it re
 - **Alternatives:** `MY_MPIRUN_OPTIONS` with an explicit `--bind-to core` under `ibrun -n` (untested; plain ibrun is TACC's default and is measured); leaving two cores free (142 unbound ranks still stall, same job).
 - **Decided by:** thread, as the consequence of D-04 (Andy 12-01 3:51 pm "let's investigate the cause", `k4-vista-diag-review/README.md`); the commit needs his approval.
 - **Code:** the commit of this entry. **Doc:** implementation/order-benchmark.md 3.5, 4, 5. **Status:** active; the bound step table for p1 to p6 is still to be measured.
+
+### D-07 · 2026-12-04 · Bound step table measured; closes the open point of D-06
+
+- **Decision:** none new. The measurement left open in D-06 is done: the bound 144-rank step table for p1 to p6.
+- **Why:** Vista job 1192180 (8163ffec, i614-011): bound steps are 1.06 to 1.24 times the ideal time at p1 and p3 to p6; p2 was 2.46 times in its one run, not explained (`k4-vista-bound-step-1192180/README.md`).
+- **Alternatives:** none.
+- **Decided by:** Andy, 12-03 6:48 pm "submit the K4 Vista bound step table" (project memory note `seas-mfem-cvmsi-wave-k4-state`).
+- **Code:** 8163ffec. **Doc:** implementation/order-benchmark.md 4, 5. **Status:** active; D-06 stays active with its open point closed here.

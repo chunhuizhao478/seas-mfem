@@ -3,13 +3,13 @@ title: "Order benchmark and cost model: implementation"
 feature: cvmsi-wave
 kind: implementation
 branch: scec-wave-propagation
-doc_revision: 2
-updated: 2026-12-03
+doc_revision: 3
+updated: 2026-12-04
 ---
 
 # Order benchmark and cost model: implementation
 
-Part of the [CVM-SI wave propagation feature](../README.md). Theory (T1 to T6, cited below as "theory T…"): [theory doc](../theory/order-benchmark.md). Decisions: [decisions.md](../decisions.md) (entries D-01 to D-06).
+Part of the [CVM-SI wave propagation feature](../README.md). Theory (T1 to T6, cited below as "theory T…"): [theory doc](../theory/order-benchmark.md). Decisions: [decisions.md](../decisions.md) (entries D-01 to D-07).
 
 **Code:** branch `scec-wave-propagation`; code links are relative (same commit as this doc).
 
@@ -173,13 +173,17 @@ run(bound): plain ibrun; every BENCH block must print
 | Rank diagnostic, bound against unbound, node i617-011 | step time on 144 ranks, 4 runs each | $n = 12$, p1: bound 0.66 to 0.73 ms, unbound 6.8 to 32 ms; p4: bound 22.2 ms, unbound 25.7 to 38.7 ms; empty barrier 1e-5 s bound, up to 0.037 s unbound. Reading rule of 3.6: met for 3 of the 4 cases; at $n = 12$, p4 the unbound runs are 1.16 to 1.74 times the smallest, under the 2 times of the rule | Vista job 1188823, commit f6b539c8, `k4-vista-bind-1188823/README.md` |
 | Bound 144-rank step against theory (T6.2) | measured / ideal; here the 1-rank cost is that of the same job on the full $n = 12$ mesh (5.858e-7 and 1.6585e-5 s per element step), not the $n = 2$ cost of job 1186540 used in the excess row above | p1 0.98 to 1.08; p4 1.16 | same |
 | 142 unbound ranks | two cores left free | still stalls (p1 0.040 s a step) | same |
+| CPU 144-rank step, $n = 12$, bound | ms per step, p1 to p6; ratio to theory (T6.2) with the 1-rank cost of the same job ($n = 2$) | 0.679, 6.17, 9.63, 22.6, 55.0, 143; ratios 1.14, 2.46, 1.24, 1.18, 1.13, 1.06. p2 is one slow run with bound ranks (halo wait 3.1 ms mean over ranks; the "over steps" line, the median over the steps of the largest rank time of each step, reads 22.8 ms, which does not fit the 6.17 ms mean and is not resolved); cause not measured | Vista job 1192180, commit 8163ffec, node i614-011, `k4-vista-bound-step-1192180/README.md` |
+| CPU node against GPU node, same box | bound CPU step / 4-GPU step | 2.37, 8.55, 5.24, 5.40, 3.38, 4.25 for p1 to p6 | same; Horizon job 115037 |
+| Cost table with the measured bound CPU time | CPU node-h per cubic wavelength and period | target 1e-3: p3 1.17e-6, **p4 1.04e-6**, p5 1.46e-6; target 1e-4: p4 5.30e-6, **p5 3.68e-6**, p6 6.76e-6 | same (derived with theory (T4.3)) |
 
 Result folders are under `/mnt/project-files/cvmsi-wave-propagation/`.
 
 ## 5. Open points
 
 - The bound-against-unbound test cannot separate binding from placement: plain `ibrun` both binds the ranks and places them by socket.
-- The CPU column of the cost table uses the ideal time of theory (T6.2), not a measured full-node time. The bound step table for p1 to p6 is not measured yet (rerun of the benchmark job with `STEP_ONLY=1`).
+- The bound p2 run on 144 ranks was 2.46 times the ideal time in its one run (job 1192180); not repeated, cause not measured.
+- The cost table in `k4-job-1186540/README.md` keeps the ideal CPU column; the measured bound column is in `k4-vista-bound-step-1192180/README.md`.
 - The order for the wave runs is not decided (D-03 is a recommendation).
 - p5 and p6 GPU kernels run one element per block and cost 2.4 to 3.4 times more per dof-step than p4; not investigated.
 - GPU operator set-up at p6 is 132 s against 6.4 s on the CPU; not investigated.
@@ -187,8 +191,8 @@ Result folders are under `/mnt/project-files/cvmsi-wave-propagation/`.
 
 ## 6. Where it lives
 
-- Commits: 3d5be583 (benchmark mode, Horizon job), 5c1c9d6c (Vista job), 8472619a (Vista build with HDF5, `BUILD_ONLY`), d5a0208d (per-rank lines, diagnostic job), f6b539c8 (bound runs); the commit of this doc revision (benchmark job launches full-node runs bound).
+- Commits: 3d5be583 (benchmark mode, Horizon job), 5c1c9d6c (Vista job), 8472619a (Vista build with HDF5, `BUILD_ONLY`), d5a0208d (per-rank lines, diagnostic job), f6b539c8 (bound runs); 8163ffec (benchmark job launches full-node runs bound).
 - Files: `tests/verification/test_nitsche_p3.cpp`, `jobs/horizon/h_k4_bench.sbatch`, `jobs/vista/v_k4_cpu_bench.sbatch`, `jobs/vista/v_k4_cpu_diag.sbatch`.
-- Jobs: Horizon 115037; Vista 1186482 (build check), 1186540 (benchmark, unbound), 1187470 (diagnostic, i617-011), 1188276 (diagnostic, i617-041, cancelled before it ran), 1188823 (bound test, i617-011).
+- Jobs: Horizon 115037; Vista 1186482 (build check), 1186540 (benchmark, unbound), 1187470 (diagnostic, i617-011), 1188276 (diagnostic, i617-041, cancelled before it ran), 1188823 (bound test, i617-011), 1192180 (bound step table, i614-011).
 - Plan: wave plan rev7, phase K4, `/mnt/project-files/cvmsi-wave-propagation/wave-source-plan-rev7.pdf`.
 - Reviews: `/mnt/project-files/reviews/cvmsi-k4-vista-{fix,diag}-review-2026-12-01.md`, `cvmsi-k4-vista-bind-review-2026-12-02.md`.
