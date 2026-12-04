@@ -2,7 +2,7 @@
 title: "3D UCERF: decision log"
 feature: ucerf-3d
 branch: fully-dynamic-fault-opening-3d
-updated: 2026-12-03
+updated: 2026-12-04
 ---
 
 # 3D UCERF: decision log
@@ -103,3 +103,17 @@ The pilot covers the QD stage solve; D-01 and D-02 are the plan-level entries it
 - **Why:** a per-column relative compare fails on near-zero dip columns (2e-8) without saying anything about accuracy.
 - **Decided by:** Andy, "approve the Q1.5 commit" (12-01 8:00 pm).
 - **Code:** 1c845d5c. **Doc:** implementation/qd-stage-solve.md 4. **Status:** active. Vista 1187633 ($p=1$, CPU) passes at 1.02e-10. Horizon 116949 (28b6f40e) passes at $p=1$ on 1 and 4 GPUs (3.67e-11, 3.44e-11) and in the 5-step $p=2$ smoke (2.54e-12). Final runs at 0e94e1a1, 50 fixed steps: Vista 1190636 passes at $p=1$ (2.26e-11) and $p=2$ (5.71e-11) on 576 ranks; Horizon 117055 passes at $p=2$ on 1 and 4 GPUs (1.17e-10). Sources: `/mnt/project-files/ucerf-3d/q1-5-jobs-1187633-115873/README.md`, `/mnt/project-files/ucerf-3d/q1-5-job-116949/README.md`, `/mnt/project-files/ucerf-3d/q1-5-jobs-117055-1190636/README.md`.
+
+### D-13 · 2026-12-04 · Q2.1 pilot timing on 1, 2, 4 and 8 Vista nodes
+
+- **Decision:** S-Q2 runs on Vista on 1, 2, 4 and 8 nodes (144 ranks each), not the plan's 8, 16 and 32; Horizon stays at 1 GPU and 1, 2 and 4 nodes.
+- **Why:** the built 2 km pilot has 504,801 tets, 15.1 M unknowns at $p=2$, against the 60 M the plan estimated; 32 nodes would leave about 3,300 unknowns per rank.
+- **Decided by:** Andy, card "Choose the Vista node counts for the Q2.1 pilot timing", 12-04 8:52 am PST.
+- **Code:** jobs/vista_ucerf3d/v_ucerf3d_q21.sbatch. **Doc:** implementation/qd-stage-solve.md 4. **Status:** active; not run yet.
+
+### D-14 · 2026-12-04 · Q2.1 pilot timing deck uses one constant lower depth, 15.1 km
+
+- **Decision:** `ucerf3d_pilot_qd_A.toml` sets the bottom of the velocity-weakening zone to 15.1 km on every fault, for the timing runs only. The P2.1 deck uses the UCERF lower depth of each section (10.2 to 16.8 km) from a `lower_depth_file`.
+- **Why:** the per-section file is not written yet, and the timing measures the linear solve, whose matrix does not depend on the friction field. 15.1 km is the value of three neighbouring sections in the middle of saf1 (Carrizo, Big Bend, Mojave N), the most common of the 18 values (their mean and median are 14.1 km); no test separates 15.1 from 14.1 for this purpose.
+- **Decided by:** Andy, with "approve the Q2.1 commit".
+- **Code:** ucerf3d/configs/ucerf3d_pilot_qd_A.toml. **Doc:** implementation/qd-stage-solve.md 4. **Status:** active for Q2.1 only.

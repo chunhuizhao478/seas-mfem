@@ -4,7 +4,7 @@ feature: ucerf-3d
 kind: implementation
 branch: fully-dynamic-fault-opening-3d
 doc_revision: 1
-updated: 2026-12-03
+updated: 2026-12-04
 ---
 
 
@@ -271,6 +271,7 @@ copy U's values to h (skip if they share memory)
 | U-Q5 | GPU (hypre on device) against host | Horizon job 113841: 39 pass, 0 fail (cycle gate 1e-10 on 20 fixed steps) | `ucerf-3d/q1-4c-job-113841/README.md` |
 | V-Q5t | time of one stage, T-bend, 1 GPU | 23.2 ms (solve 97.8 %); 4 host ranks 516 ms | job 115315, `ucerf-3d/q1-4d-job-115315/README.md` |
 | S-Q1 | 50 QD steps of 3D BP5 1000 m, PCG against MUMPS | cloud $p=1$, 4 ranks: 6.5e-11 at tol 1e-12 (gate 1e-8). Vista 1187633 (0f766ea4), $p=1$, 576 ranks: PASS, 1.02e-10. Horizon 115873 (0f766ea4): FAIL, slip and state of $t=0$ in every output row. Horizon 116949 (28b6f40e), GPU, `l1_jacobi`: $p=1$ PASS on 1 GPU (3.67e-11; 21.0 iterations, 0.046 s per solve) and 4 GPUs (3.44e-11; 0.078 s); $p=2$ 5-step smoke PASS on 1 GPU (2.54e-12; 94.2 iterations, 0.76 s per solve). Final runs at 0e94e1a1, 50 fixed steps, all PASS: Vista 1190636, 576 ranks: $p=1$ 2.26e-11 (13.5 iterations, 0.113 s per solve), $p=2$ 5.71e-11 (41.0 iterations, 0.602 s); Horizon 117055, $p=2$: 1.17e-10 on 1 GPU (64.3 iterations, 0.529 s) and on 4 GPUs (64.3 iterations, 0.317 s) | Q1.5 review; `ucerf-3d/q1-5-jobs-1187633-115873/README.md`; `ucerf-3d/q1-5-job-116949/README.md`; `ucerf-3d/q1-5-jobs-117055-1190636/README.md` |
+| S-Q2 | 200 adaptive QD steps on the 2 km pilot (504,801 tets, 15.1 M unknowns at $p=2$), last-solution against projection guess; Vista on 1, 2, 4 and 8 nodes (D-13), Horizon on 1 GPU and 1, 2 and 4 nodes | not run yet. Test [`totals` · `test_qd_pilot_timing.sh:91`](../../../../tests/ucerf3d/test_qd_pilot_timing.sh#L91), deck [`cycle.qd` · `ucerf3d_pilot_qd_A.toml:110`](../../../../ucerf3d/configs/ucerf3d_pilot_qd_A.toml#L110), jobs [`PINNING` · `v_ucerf3d_q21.sbatch:121`](../../../../jobs/vista_ucerf3d/v_ucerf3d_q21.sbatch#L121) and [`RANKS` · `h_ucerf3d_q21.sbatch:119`](../../../../jobs/horizon/h_ucerf3d_q21.sbatch#L119) | plan rev5 10.5 |
 
 The S-Q1 fixed step is set from the adaptive run since 28b6f40e: `FIXED_DT=auto` takes `FIXED_DT_FACTOR` (0.5) times the smallest step the adaptive MUMPS run took ([`FIXED_DT` · `test_qd_pcg_bp5.sh:190`](../../../../tests/ucerf3d/test_qd_pcg_bp5.sh#L190)). Measured in job 116949: at $p=2$ the adaptive run rejects 0.01 s and takes 2.623e-3 s first, so the old fixed 0.01 s was about 4 times too large; with 1.31e-3 s both $p=2$ MUMPS references finish. At $p=1$ the rule gives 2.81e-3 s.
 

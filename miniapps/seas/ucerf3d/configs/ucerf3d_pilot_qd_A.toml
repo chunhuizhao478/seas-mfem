@@ -1,0 +1,174 @@
+# ucerf3d/configs/ucerf3d_pilot_qd_A.toml - UCERF 3-D plan rev5, Q2.1 (check
+# S-Q2): the 2 km pilot in the QD regime only, loading option A.
+# Values: plan rev5 section 3, i.e. the 2.5D relax5k deck
+# (config/fd_cycle/ucerf2d_saf_sjf_500m_R70_avg_tip_contact_pml0p01_quench_retry_esdirk_fast_pw2p6_dtel_lts_2p5d_dc026_relax5k_100ev_vol_fd.toml)
+# carried to 3-D: the same friction values and constant stress tensor, the
+# relaxation and the floor on, no finite-width term; the a-field with the
+# 3-D depth zones (P1.2): velocity strengthening above 4 km and below a
+# lower depth, 2 km tapers; loading option A (walls and the creep faces,
+# attribute 6; P1.6).  No switching: the dynamic keys (PML, LTS, quench,
+# contact) are left to the P2.1 deck.
+# NOT the plan's values, for the timing only:
+#   - lower_depth is one constant, 15.1 km (the value of the Carrizo, Big
+#     Bend and Mojave N sections).  The plan has the UCERF lower depth of
+#     each section, 10.2 to 16.8 km, which needs a lower_depth_file that is
+#     not written yet; the P2.1 deck must use it.
+#   - the 10 MPa floor is the plain floor: the 2.5D deck's tapered floor
+#     belongs to [cycle.opening] mode = "contact", which this deck leaves
+#     out (plan P2.1: no opening).  With it go the rejection of a step with
+#     a non-finite slip rate and [cycle.relaxation] opening = "relaxed".
+# QD: DP5 with one volume solve per stage by PCG (aux_h1), stage operators.
+# tests/ucerf3d/test_qd_pilot_timing.sh derives its decks from this file
+# (order, pcg_guess, pcg_smoother, device, prefix).
+# Mesh: not committed (27 MB).  Build it with ucerf3d/build_ucerf3d_mesh.py
+# (ucerf3d/README.md) or link the cluster copy to the path below; the job
+# scripts check its sha256.
+[meta]
+schema_version = 1
+law            = "rate_state"
+description    = "UCERF 3-D pilot, QD only, loading option A (plan rev5 Q2.1)."
+
+[material_constant_fallback]
+lambda = 32038120320.0
+mu     = 32038120320.0
+rho    = 2670.0
+
+[pore_pressure]
+P_p_pa            = 0.0
+P_p_grad_pa_per_m = 0.0
+min_sigma_n_pa    = 0.0
+
+[mesh]
+path  = "ucerf3d/mesh/ucerf3d_pilot_2km.msh"
+order = 2
+
+[velocity]
+use_sidecar = false
+
+[stress]
+kind        = "constant_tensor"
+sigma_xx_pa = -22723874.717053052
+sigma_yy_pa = -81940125.28294693
+sigma_zz_pa = -52331999.99999999
+sigma_xy_pa = -7382134.744727842
+sigma_yz_pa = 0.0
+sigma_xz_pa = 0.0
+
+[numerics]
+cfl       = 0.5
+kv_eta    = 0.1
+kv_scale  = "node"
+kv_length = "inscribed"
+
+[time]
+tfinal     = 1.5768e14
+dt_initial = 0.01
+
+[output]
+output_dir = "."
+
+[boundary]
+fault_attr    = 3
+natural_attrs = [1]
+
+[fault_geometry]
+ref_normal      = [0.5442133518280823, 0.8389468562978492, 0.0]
+up              = [0.0, 0.0, 1.0]
+kind            = "vertical_strike_slip"
+orientation     = "propagated"
+pin_by          = "reference"
+tangent         = "pointwise"
+junction_policy = "refuse"
+pin_min_margin  = 0.1
+vertex_normals  = "averaged"
+
+[friction.rate_state]
+a_default       = 0.004
+b_default       = 0.03
+Dc_default      = 0.26
+V_0_default     = 1.0e-6
+f_0_default     = 0.6
+V_init_default  = 1.0e-9
+state_evolution = "aging_law"
+eta             = "auto"
+
+[cycle]
+ic                   = "scec_fd"
+switching            = false
+qd_radiation_damping = true
+mesh_scale           = 1.0
+plate_rate           = 1.0e-9
+penalty_factor       = 1.0
+sigma_n_floor_pa     = 10.0e6
+
+[cycle.relaxation]
+t_relax_yr = 5000.0
+
+[cycle.absorbing]
+faces = "off"
+
+[cycle.qd]
+solver             = "pcg"
+pcg_rel_tol        = 1.0e-10
+pcg_preconditioner = "aux_h1"
+pcg_guess          = "projection"
+petsc_options      = "ucerf2d/petsc_ts_rk45_ucerf.cfg"
+ts_atol            = 1.0e-7
+ts_rtol            = 1.0e-50
+operators          = "matrix"
+exact_retry        = true
+
+[cycle.prestress]
+V_background = 1.0e-9
+eta_V_init   = false
+
+[cycle.loading]
+kind         = "plate"
+plane_point  = [-117927.50429603623, -137890.50995349901, 0.0]
+plane_normal = [-0.5442133518280823, -0.8389468562978492, 0.0]
+slip_dir     = [-0.8389468562978492, 0.5442133518280823, 0.0]
+band         = 0.0
+creep_attrs  = [6]
+
+[cycle.fields]
+V_init_dip = 0.0
+
+[cycle.fields.a]
+kind         = "tip_zone"
+width        = 20.0e3
+taper        = 2.0e3
+inside       = 0.004
+tip          = 0.08
+top_depth    = 4.0e3
+top_taper    = 2.0e3
+lower_depth  = 15.1e3
+bottom_taper = 2.0e3
+
+[cycle.fields.Dc]
+center  = [0.0, 0.0, 0.0]
+axis1   = [1.0, 0.0, 0.0]
+axis2   = [0.0, 0.0, 1.0]
+half1   = 0.0
+half2   = 0.0
+inside  = 0.26
+outside = 0.26
+
+[cycle.fields.V_init]
+center  = [0.0, 0.0, 0.0]
+axis1   = [1.0, 0.0, 0.0]
+axis2   = [0.0, 0.0, 1.0]
+half1   = 0.0
+half2   = 0.0
+inside  = 1.0e-9
+outside = 1.0e-9
+
+[cycle.output]
+prefix       = "ucerf3d_pilot_qd_A"
+fast_V       = 1.0e-3
+dt_fast      = 0.1
+dt_slow      = 3.1536e8
+event_V      = 1.0e-3
+event_dwell  = 10.0
+plane_origin = [-117927.50429603623, -137890.50995349901, 0.0]
+plane_axis1  = [0.8389468562978492, -0.5442133518280823, 0.0]
+plane_axis2  = [0.0, 0.0, -1.0]
