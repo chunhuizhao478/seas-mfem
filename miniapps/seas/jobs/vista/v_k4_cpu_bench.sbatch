@@ -44,6 +44,21 @@
 #                in the box, at 0.9 of the stable step, after 5, 20 and 40
 #                periods, p = 1 to 6, 144 ranks; and p = 4 to 6 after 5
 #                periods at 0.45 of the stable step (the time error)
+#                STEP_ONLY=1 (sbatch --export=ALL,STEP_ONLY=1) stops after
+#                part [3]: the step table alone (the error of part [4] does
+#                not depend on how the ranks are placed).
+#
+# BINDING.  Job 1186540 (8472619a) launched every run as "ibrun -n N -o 0".
+# With -n/-o, /usr/local/bin/ibrun on Vista starts mpirun with --bind-to
+# none, and on 144 unbound ranks the steps stall in MPI waits: its 144-rank
+# step times were 10 to 23 ms above 1,152 tets times the one-rank cost.
+# Job 1188823 (f6b539c8, node i617-011) ran the same cases through plain
+# ibrun (mpirun --map-by socket:PE=1: ranks placed by socket and one rank
+# bound to one core): N = 12 p = 1 took 0.66 to 0.73 ms a step against 6.8
+# to 32 ms unbound, p = 4 22.2 ms against 25.7 to 38.7 ms.  That job shows
+# that the plain-ibrun launch removes the stalls; it cannot tell the binding
+# from the placement by socket.  So the full-node runs here go through
+# plain ibrun and are checked to be bound; the 1-rank runs keep -n 1 -o 0.
 #
 # Output: $SCRATCH/wave_k4/v_k4_cpu_bench_<jobid>/.
 #   cd <clone>/miniapps/seas && sbatch jobs/vista/v_k4_cpu_bench.sbatch
@@ -117,15 +132,35 @@ module load gcc/13.2.0 openmpi/5.0.11 nvpl/26.9 cmake/3.31.5
 
 cd "$ROOT/miniapps/seas" || exit 2
 fail=0
-# bench NAME NRANKS ARGS...: one run of --bench-mf, its log in $OUT/NAME.log
+# bench NAME NRANKS ARGS...: one run of --bench-mf, its log in $OUT/NAME.log.
+# A run on all tasks of the job goes through plain ibrun, which binds one
+# rank to one core; "ibrun -n N -o 0" leaves the ranks unbound (see BINDING
+# in the header) and is used for the runs on fewer ranks only.  Every BENCH
+# step block of a full-node step run must print one core per rank and all
+# cores distinct, or the run fails (its timing is not the cost of the code);
+# a step run with no BENCH block fails the same way.  Step runs stop after
+# 600 s (the longest in job 1186540 took 28 s by its stdout).
 bench () {
-   local name=$1 n=$2 t rc
+   local name=$1 n=$2 t rc nb tmo=""
    shift 2
+   [ "$1" = step ] && tmo="timeout 600"      # a step run that hangs costs 10 min
    t=$(date +%s)
-   ibrun -n "$n" -o 0 ./seas_test_nitsche_p3 --bench-mf "$@" > "$OUT/$name.log" 2>&1
-   rc=$?
+   if [ "$n" = "$NR" ]; then
+      $tmo ibrun ./seas_test_nitsche_p3 --bench-mf "$@" > "$OUT/$name.log" 2>&1
+      rc=$?
+      if [ "$1" = step ]; then
+         nb=$(grep -a -c '^BENCH step' "$OUT/$name.log")
+         if [ "$nb" = 0 ] || [ "$(grep -a -c "cores a rank may run on 1 to 1, distinct cores in use $n of $n ranks" "$OUT/$name.log")" != "$nb" ]; then
+            echo "BENCH $name: NOT BOUND one rank to one core (see its 'ranks:' lines)"; fail=1
+         fi
+      fi
+   else
+      $tmo ibrun -n "$n" -o 0 ./seas_test_nitsche_p3 --bench-mf "$@" > "$OUT/$name.log" 2>&1
+      rc=$?
+   fi
    echo "$name ($n rank(s)): exit $rc in $(( $(date +%s) - t )) s; $(grep -a '=== Summary' "$OUT/$name.log" | tail -1)"
    grep -a -A5 '^BENCH step' "$OUT/$name.log" | cut -c1-500 | sed 's/^/   /'
+   grep -a -E '^  over |^  ranks:' "$OUT/$name.log" | cut -c1-400 | sed 's/^/   /'
    grep -a '^BENCH periodic' "$OUT/$name.log" | cut -c1-300 | sed 's/^/   /'
    if [ "$rc" != 0 ] || grep -a -q 'FAILED:' "$OUT/$name.log"; then
       echo "BENCH $name: FAIL ($OUT/$name.log)"; tail -15 "$OUT/$name.log" | cut -c1-300; fail=1
@@ -133,6 +168,7 @@ bench () {
 }
 N=${N:-12}; N1=${N1:-2}; NP=${NP:-6}; STEPS=${STEPS:-50}
 NR=${SLURM_NTASKS:-144}
+STEP_ONLY=${STEP_ONLY:-0}
 
 # ---- [2] smoke
 bench smoke "$NR" step --n 2 --steps 5 --pmin 1 --pmax 6
@@ -148,6 +184,11 @@ done
 for P in 1 2 3 4 5 6; do
    bench "step_n${N1}_p${P}_np1" 1 step --n "$N1" --steps "$STEPS" --pmin "$P" --pmax "$P"
 done
+
+if [ "$STEP_ONLY" = 1 ]; then
+   echo "K4 CPU benchmark, step part only (STEP_ONLY=1): $([ $fail = 0 ] && echo PASS || echo FAIL); commit $SHA; logs in $OUT; total $(( $(date +%s) - T0 )) s"
+   exit $fail
+fi
 
 # ---- [4] what a step buys (shortest cases first)
 for PER in 5 20 40; do

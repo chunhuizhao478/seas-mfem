@@ -2,7 +2,7 @@
 title: "CVM-SI wave propagation: decision log"
 feature: cvmsi-wave
 branch: scec-wave-propagation
-updated: 2026-12-02
+updated: 2026-12-03
 ---
 
 # CVM-SI wave propagation: decision log
@@ -54,3 +54,11 @@ The log starts with the order benchmark (K4); D-01 is the plan-level entry it re
 - **Alternatives:** none.
 - **Decided by:** thread (correction of an error; reported to Andy 12-02).
 - **Code:** none (result files). **Doc:** theory/order-benchmark.md T2.4, T4.3; implementation/order-benchmark.md 3.4, 4. **Status:** active.
+
+### D-06 · 2026-12-03 · Full-node Vista runs are launched bound (plain ibrun), with a gate
+
+- **Decision:** in the Vista benchmark job, a run on all tasks of the job goes through plain `ibrun`; each `BENCH step` block of such a step run must print one core per rank with all cores distinct, or the run fails. Runs on fewer ranks keep `ibrun -n N -o 0`. `STEP_ONLY=1` reruns the step table alone. This closes the open point of D-04.
+- **Why:** job 1188823 (f6b539c8, i617-011): bound 144-rank steps take 0.66 to 0.73 ms at p1 and 22.2 ms at p4; unbound 6.8 to 32 ms and 25.7 to 38.7 ms; the empty barrier is 1e-5 s bound and up to 0.037 s unbound (`k4-vista-bind-1188823/README.md`). The rule fixed before the run is met in 3 of 4 cases; at p4 the unbound runs are 1.16 to 1.74 times the smallest, under its 2 times. The test cannot separate binding from socket placement; plain `ibrun` gives both.
+- **Alternatives:** `MY_MPIRUN_OPTIONS` with an explicit `--bind-to core` under `ibrun -n` (untested; plain ibrun is TACC's default and is measured); leaving two cores free (142 unbound ranks still stall, same job).
+- **Decided by:** thread, as the consequence of D-04 (Andy 12-01 3:51 pm "let's investigate the cause", `k4-vista-diag-review/README.md`); the commit needs his approval.
+- **Code:** the commit of this entry. **Doc:** implementation/order-benchmark.md 3.5, 4, 5. **Status:** active; the bound step table for p1 to p6 is still to be measured.

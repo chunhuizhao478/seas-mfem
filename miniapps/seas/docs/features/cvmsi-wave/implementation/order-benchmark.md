@@ -3,13 +3,13 @@ title: "Order benchmark and cost model: implementation"
 feature: cvmsi-wave
 kind: implementation
 branch: scec-wave-propagation
-doc_revision: 1
-updated: 2026-12-02
+doc_revision: 2
+updated: 2026-12-03
 ---
 
 # Order benchmark and cost model: implementation
 
-Part of the [CVM-SI wave propagation feature](../README.md). Theory (T1 to T6, cited below as "theory T…"): [theory doc](../theory/order-benchmark.md). Decisions: [decisions.md](../decisions.md) (entries D-01 to D-05).
+Part of the [CVM-SI wave propagation feature](../README.md). Theory (T1 to T6, cited below as "theory T…"): [theory doc](../theory/order-benchmark.md). Decisions: [decisions.md](../decisions.md) (entries D-01 to D-06).
 
 **Code:** branch `scec-wave-propagation`; code links are relative (same commit as this doc).
 
@@ -126,12 +126,14 @@ for target in (1e-3, 1e-4), p in 1..6:
 
 ### 3.5 Benchmark jobs
 
-[`bench` · `h_k4_bench.sbatch:111`](../../../../jobs/horizon/h_k4_bench.sbatch#L111) · [`bench` · `v_k4_cpu_bench.sbatch:121`](../../../../jobs/vista/v_k4_cpu_bench.sbatch#L121)
+[`bench` · `h_k4_bench.sbatch:111`](../../../../jobs/horizon/h_k4_bench.sbatch#L111) · [`bench` · `v_k4_cpu_bench.sbatch:143`](../../../../jobs/vista/v_k4_cpu_bench.sbatch#L143)
 
 - Both jobs: repository guard (pushed commit, clean tree, no other job in the clone), build of `seas_test_nitsche_p3` with `build_horizon.sh`, a smoke run, then the runs; each run's log in `$SCRATCH/wave_k4/<job>_<id>/`.
 - Horizon (1 node, 4 GPUs): `step` on $n = 12$ with 4 ranks and $n = 8$ with 1 rank, orders 1 to 6, one order per process.
-- Vista (1 node, 144 cores): `step` on $n = 12$ with 144 ranks and $n = 2$ with 1 rank; `periodic` on $n = 6$. `BUILD_ONLY=1` stops after the build and the smoke run ([`BUILD_ONLY` · `v_k4_cpu_bench.sbatch:71`](../../../../jobs/vista/v_k4_cpu_bench.sbatch#L71)).
-- Every run is launched with `ibrun -n N -o 0`. On Vista that form leaves the ranks unbound (D-04).
+- Vista (1 node, 144 cores): `step` on $n = 12$ with 144 ranks and $n = 2$ with 1 rank; `periodic` on $n = 6$. `BUILD_ONLY=1` stops after the build and the smoke run ([`BUILD_ONLY` · `v_k4_cpu_bench.sbatch:86`](../../../../jobs/vista/v_k4_cpu_bench.sbatch#L86)).
+- Launch on Vista: a run on all tasks of the job goes through plain `ibrun`, which binds one rank to one core; `ibrun -n N -o 0` leaves the ranks unbound and is used for the 1-rank runs only (D-06). Every `BENCH step` block of a full-node step run must print "cores a rank may run on 1 to 1, distinct cores in use N of N ranks", or the run fails (also when it prints no block). A step run stops after 600 s. `STEP_ONLY=1` stops after the step table ([`STEP_ONLY` · `v_k4_cpu_bench.sbatch:171`](../../../../jobs/vista/v_k4_cpu_bench.sbatch#L171)).
+- The Horizon job launches with `ibrun -n N -o 0` (one rank per GPU; not examined for binding).
+- Job 1186540 ran before this change, with every run unbound: its 144-rank step times hold the stalls of section 4.
 
 ### 3.6 Vista diagnostic job
 
@@ -161,21 +163,23 @@ run(bound): plain ibrun; every BENCH block must print
 | GPU step cost, $n = 12$, 165,888 tets, 4 GPUs | ns per dof-step, p1 to p6 | 0.144, 0.145, 0.185, 0.240, 0.584, 0.807; p5 and p6 run with team batch 1 | Horizon job 115037, commit 5c1c9d6c, `k4-job-115037/README.md` |
 | GPU operator set-up at p6 | seconds | 132 (CPU: 6.4) | same; Vista job 1186540 |
 | CPU 1-rank step cost, $n = 2$, 768 tets | s per element step, p1 to p6 | 5.11e-7, 2.16e-6, 6.78e-6, 1.67e-5, 4.26e-5, 1.149e-4 | Vista job 1186540, commit 8472619a, `k4-job-1186540/README.md` |
-| CPU 144-rank step, $n = 12$ | excess over theory (T6.2), p1 to p6 | 13.0, 11.3, 10.3, 13.7, 18.2, 23.2 ms per step | same (derived by `cost.py`) |
+| CPU 144-rank step, $n = 12$, unbound | excess over theory (T6.2) with the 1-rank cost of the $n = 2$ run, p1 to p6 | 13.0, 11.3, 10.3, 13.7, 18.2, 23.2 ms per step | same (derived by `cost.py`) |
 | Error per period, periodic cube 5,184 tets, $f = 0.9$, 40 periods | $\varepsilon$ per order | p1, p2: wave lost or no better than 1.4e-2; p3 best 2.2e-4; p4 1.1e-5 at 28.3 nodes per wavelength; p6 2.6e-6 at 37.9 | same |
 | Growth with distance (theory A3) | $E/n_T$ at 5, 20, 40 periods | p4: 2.5e-5, 1.3e-5, 1.1e-5 (an offset plus about 9.7e-6 per period, so $E(40)/40$ is about 17 % above the growth); p6: 2.6e-6 at all three | same |
 | Cost table, target 1e-3 per period | $n_\lambda^\ast$; GPU node-h per cubic wavelength and period | p3 14.8, 2.2e-7; **p4 12.7, 1.9e-7**; p5 11.8, 4.3e-7 | `cost.py` (derived) |
 | Cost table, target 1e-4 per period | same | **p4 19.0, 9.8e-7**; p5 14.9, 1.1e-6; p6 14.5, 1.6e-6; p3 not reached | `cost.py` (derived) |
 | Rank diagnostic, unbound, node i617-011 | where the excess is | in the halo wait (2e-6 to 0.04 s); own work steady; empty barrier up to 0.04 s; same under three transports; absent on 72 and 36 ranks; every rank may run on all 144 cores | Vista job 1187470, commit d5a0208d, `k4-vista-diag-1187470/README.md` |
 | Rank diagnostic, unbound, node i617-041 | same as the row above on a second node | not run: job cancelled before it started | Vista job 1188276 (cancelled 12-02) |
-| Rank diagnostic, bound against unbound | reading rule of 3.6 | not run yet | Vista job 1188823, commit f6b539c8 (submitted 12-02, queued; `k4-vista-bind-review/README.md`) |
+| Rank diagnostic, bound against unbound, node i617-011 | step time on 144 ranks, 4 runs each | $n = 12$, p1: bound 0.66 to 0.73 ms, unbound 6.8 to 32 ms; p4: bound 22.2 ms, unbound 25.7 to 38.7 ms; empty barrier 1e-5 s bound, up to 0.037 s unbound. Reading rule of 3.6: met for 3 of the 4 cases; at $n = 12$, p4 the unbound runs are 1.16 to 1.74 times the smallest, under the 2 times of the rule | Vista job 1188823, commit f6b539c8, `k4-vista-bind-1188823/README.md` |
+| Bound 144-rank step against theory (T6.2) | measured / ideal; here the 1-rank cost is that of the same job on the full $n = 12$ mesh (5.858e-7 and 1.6585e-5 s per element step), not the $n = 2$ cost of job 1186540 used in the excess row above | p1 0.98 to 1.08; p4 1.16 | same |
+| 142 unbound ranks | two cores left free | still stalls (p1 0.040 s a step) | same |
 
 Result folders are under `/mnt/project-files/cvmsi-wave-propagation/`.
 
 ## 5. Open points
 
-- Whether unbound ranks cause the 144-rank excess: job 1188823. Until then it is a reading, not a result (D-04).
-- The CPU column of the cost table uses the ideal time of theory (T6.2), not a measured full-node time. To be replaced by a measured bound run if the binding is confirmed.
+- The bound-against-unbound test cannot separate binding from placement: plain `ibrun` both binds the ranks and places them by socket.
+- The CPU column of the cost table uses the ideal time of theory (T6.2), not a measured full-node time. The bound step table for p1 to p6 is not measured yet (rerun of the benchmark job with `STEP_ONLY=1`).
 - The order for the wave runs is not decided (D-03 is a recommendation).
 - p5 and p6 GPU kernels run one element per block and cost 2.4 to 3.4 times more per dof-step than p4; not investigated.
 - GPU operator set-up at p6 is 132 s against 6.4 s on the CPU; not investigated.
@@ -183,8 +187,8 @@ Result folders are under `/mnt/project-files/cvmsi-wave-propagation/`.
 
 ## 6. Where it lives
 
-- Commits: 3d5be583 (benchmark mode, Horizon job), 5c1c9d6c (Vista job), 8472619a (Vista build with HDF5, `BUILD_ONLY`), d5a0208d (per-rank lines, diagnostic job), f6b539c8 (bound runs).
+- Commits: 3d5be583 (benchmark mode, Horizon job), 5c1c9d6c (Vista job), 8472619a (Vista build with HDF5, `BUILD_ONLY`), d5a0208d (per-rank lines, diagnostic job), f6b539c8 (bound runs); the commit of this doc revision (benchmark job launches full-node runs bound).
 - Files: `tests/verification/test_nitsche_p3.cpp`, `jobs/horizon/h_k4_bench.sbatch`, `jobs/vista/v_k4_cpu_bench.sbatch`, `jobs/vista/v_k4_cpu_diag.sbatch`.
-- Jobs: Horizon 115037; Vista 1186482 (build check), 1186540 (benchmark), 1187470 (diagnostic, i617-011), 1188276 (diagnostic, i617-041, cancelled before it ran), 1188823 (bound test, i617-011).
+- Jobs: Horizon 115037; Vista 1186482 (build check), 1186540 (benchmark, unbound), 1187470 (diagnostic, i617-011), 1188276 (diagnostic, i617-041, cancelled before it ran), 1188823 (bound test, i617-011).
 - Plan: wave plan rev7, phase K4, `/mnt/project-files/cvmsi-wave-propagation/wave-source-plan-rev7.pdf`.
 - Reviews: `/mnt/project-files/reviews/cvmsi-k4-vista-{fix,diag}-review-2026-12-01.md`, `cvmsi-k4-vista-bind-review-2026-12-02.md`.
