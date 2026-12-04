@@ -268,6 +268,9 @@ public:
    const HypreParMatrix &A() const { return *A_; }
    const HypreParMatrix &DiffusionMatrix() const { return *K_; }
    const Vector &b() const { return b_; }
+   /// The local (L-dof) matrix given to the block-diagonal HypreParMatrix
+   /// constructor (aliased or copied by hypre); for test diagnostics only.
+   const SparseMatrix &LocalMatrix() const { return *Mloc_; }
 
    // nvcc: methods hosting mfem::forall must be public. Not part of the interface.
 
