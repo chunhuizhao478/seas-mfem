@@ -1,7 +1,7 @@
 // Copyright (c) 2010-2025, Lawrence Livermore National Security, LLC.
 //
 // test_wave_prop.cpp — gates of the fault-free wave driver (wave plan rev7,
-// phase W1).  A helper with three modes; tests/verification/run_wave_prop_gates.sh
+// phases W1 and W2).  A helper with five modes; tests/verification/run_wave_prop_gates.sh
 // runs them with seas_wave_prop_driver.
 //
 //   --write-mesh PATH [--n N] [--half-width L]
@@ -20,6 +20,29 @@
 //       Writes each rank's U and Udot to PATH.r<rank>, as the driver's
 //       --dump-final.  Host only.  It follows the deck's kv_eta (default
 //       scaling) and its layered material ([[material_profile.layer]]).
+//       Without [initial_condition] it starts from rest.  [[source.point]]
+//       tables are read here key by key and given to the operator.
+//
+//   --source-checks --mesh PATH --order P [--dump-load PATH]
+//       gates U1 to U3 of the point-source load (domain/point_source_load.hpp;
+//       theory docs/features/cvmsi-wave/theory/point-source.md, T5 and T6).
+//       Four sources with a general symmetric tensor: at the centroid of an
+//       element, of an inner face, at the midpoint of an inner edge and at an
+//       inner vertex, each picked from the mesh's own tables.
+//         U3  the number of elements holding each source equals the count
+//             from the mesh's tables (element, face, edge, vertex lists);
+//         U1  |sum_a b_a| <= 1e-12 |M| / h (h: the shortest edge);
+//         U2  |sum_a b_a (x_a - x_s)^T - M| <= 1e-12 |M|;
+//         and the Brune function against its plain formula in long double.
+//       --dump-load PATH writes this rank's non-zero entries of the four load
+//       vectors to PATH.r<rank>: source, element (its number in the mesh
+//       file), component, node of the element, value.
+//
+//   --compare-load A NA B NB [--tol X]
+//       the entries of A.r0 .. A.r<NA-1> against those of B.r0 .. B.r<NB-1>
+//       (two runs of --dump-load on NA and NB ranks), matched by (source,
+//       element, component, node): the same set, values equal to X relative
+//       to the largest entry of the source (default 1e-13).  One rank.
 //
 //   --compare A B [--tol X]
 //       A.r<rank> against B.r<rank> on every rank.  X = 0 (default): every
@@ -31,6 +54,7 @@
 #include "../../solver/nitsche_cfl.hpp"
 #include "../../dynamic/heterogeneous_material.hpp"
 #include "../../wave/wave_initial_field.hpp"
+#include "../../domain/point_source_load.hpp"
 
 #include <toml.hpp>
 
@@ -39,7 +63,11 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <map>
 #include <memory>
+#include <set>
+#include <sstream>
+#include <tuple>
 #include <string>
 #include <vector>
 
@@ -178,8 +206,27 @@ int Reference(int argc, char *argv[])
    }
    const real_t cfl = Num(root.at("numerics").at("cfl"));
    const real_t dt_max = Num(root.at("time").at("dt_max"));
-   real_t amp[3];
-   for (int c = 0; c < 3; c++) { amp[c] = Num(root.at("initial_condition").at("amplitude_m").at(c)); }
+   const bool has_ic = root.contains("initial_condition");
+   real_t amp[3] = {0.0, 0.0, 0.0};
+   if (has_ic)
+   {
+      for (int c = 0; c < 3; c++) { amp[c] = Num(root.at("initial_condition").at("amplitude_m").at(c)); }
+   }
+   // the sources, read here key by key (not through wave/wave_deck.hpp)
+   std::vector<PointSourceSpec> specs;
+   if (root.contains("source"))
+   {
+      for (const auto &sp : root.at("source").at("point").as_array())
+      {
+         PointSourceSpec s;
+         for (int c = 0; c < 3; c++) { s.x[c] = Num(sp.at("x").at(c)); }
+         for (int c = 0; c < 6; c++) { s.m[c] = Num(sp.at("moment_tensor").at(c)); }
+         s.t0 = Num(sp.at("t0"));
+         s.fc = Num(sp.at("f_c"));
+         MFEM_VERIFY(std::string(sp.at("stf").as_string()) == "brune", "--reference: brune only");
+         specs.push_back(s);
+      }
+   }
 
    Mesh smesh(mesh_path.c_str(), 1, 1);
    ParMesh pmesh(MPI_COMM_WORLD, smesh);
@@ -199,8 +246,15 @@ int Reference(int argc, char *argv[])
    }
    op.SetMatrixFree(matrix_free != 0);
    const int n = op.Height();
+   std::unique_ptr<PointSourceLoad> sources;
+   if (!specs.empty())
+   {
+      sources = std::make_unique<PointSourceLoad>(op.Elasticity().GetFESpace(), specs);
+      op.SetPointSources(sources.get());
+   }
    Vector x, v(n), a(n);
-   ProjectBoxSine(op.Elasticity().GetFESpace(), amp, x);
+   if (has_ic) { ProjectBoxSine(op.Elasticity().GetFESpace(), amp, x); }
+   else { x.SetSize(n); x = 0.0; }
    v = 0.0;
 
    // NewmarkSolver::Step (linalg/ode.cpp), beta = 0, gamma = 1/2, operation
@@ -229,7 +283,8 @@ int Reference(int argc, char *argv[])
    {
       std::cout << std::setprecision(17) << "reference: p " << p << ", " << Mpi::WorldSize()
                 << " rank(s), matrix-free " << matrix_free << ", kv_eta " << kv_eta
-                << ", material " << (layered ? "layered" : "constant") << ", dt " << dt << " s, " << steps
+                << ", material " << (layered ? "layered" : "constant") << ", sources "
+                << specs.size() << ", dt " << dt << " s, " << steps
                 << " steps, t " << t << " |U| " << nu << " |Ud| " << nv << "\n";
    }
    return 0;
@@ -281,6 +336,328 @@ int Compare(int argc, char *argv[])
    return pass ? 0 : 1;
 }
 
+// ---------------------------------------------------------------- sources
+// Four test points from the tables of the serial mesh, with the number of
+// elements that touch each (the independent count of gate U3).
+struct TestPoint { const char *what; real_t x[3]; int count; };
+
+std::vector<TestPoint> PickTestPoints(Mesh &mesh)
+{
+   std::vector<TestPoint> pts;
+   const int ne = mesh.GetNE();
+   auto add = [&](const char *what, const Array<int> &verts, int count)
+   {
+      TestPoint tp;
+      tp.what = what;
+      tp.count = count;
+      for (int d = 0; d < 3; d++)
+      {
+         tp.x[d] = 0.0;
+         for (int i = 0; i < verts.Size(); i++) { tp.x[d] += mesh.GetVertex(verts[i])[d]; }
+         tp.x[d] /= verts.Size();
+      }
+      pts.push_back(tp);
+   };
+   // vertices on the boundary
+   std::set<int> bdr_vert;
+   for (int b = 0; b < mesh.GetNBE(); b++)
+   {
+      Array<int> bv;
+      mesh.GetBdrElementVertices(b, bv);
+      for (int i = 0; i < bv.Size(); i++) { bdr_vert.insert(bv[i]); }
+   }
+   // elements per vertex, from the element lists
+   std::vector<std::set<int>> v2e(mesh.GetNV());
+   for (int e = 0; e < ne; e++)
+   {
+      Array<int> ev;
+      mesh.GetElementVertices(e, ev);
+      for (int i = 0; i < 4; i++) { v2e[ev[i]].insert(e); }
+   }
+   auto elements_with = [&](const Array<int> &verts)
+   {
+      int n = 0;
+      for (int e : v2e[verts[0]])
+      {
+         bool all = true;
+         for (int i = 1; i < verts.Size(); i++) { all = all && v2e[verts[i]].count(e) > 0; }
+         n += all;
+      }
+      return n;
+   };
+   // 1. the centroid of an element in the middle of the list
+   {
+      Array<int> ev;
+      mesh.GetElementVertices(ne / 2, ev);
+      add("element centroid", ev, 1);
+   }
+   // 2. the centroid of an inner face
+   for (int f = mesh.GetNumFaces() / 2; f < mesh.GetNumFaces(); f++)
+   {
+      if (!mesh.FaceIsInterior(f)) { continue; }
+      Array<int> fv;
+      mesh.GetFaceVertices(f, fv);
+      add("inner face centroid", fv, elements_with(fv));
+      MFEM_VERIFY(pts.back().count == 2, "an inner face touches 2 elements");
+      break;
+   }
+   // 3. the midpoint of an edge with both ends off the boundary
+   for (int ed = mesh.GetNEdges() / 2; ed < mesh.GetNEdges(); ed++)
+   {
+      Array<int> edv;
+      mesh.GetEdgeVertices(ed, edv);
+      if (bdr_vert.count(edv[0]) || bdr_vert.count(edv[1])) { continue; }
+      add("inner edge midpoint", edv, elements_with(edv));
+      break;
+   }
+   // 4. a vertex off the boundary with the most elements
+   {
+      int best = -1;
+      for (int v = 0; v < mesh.GetNV(); v++)
+      {
+         if (bdr_vert.count(v)) { continue; }
+         if (best < 0 || v2e[v].size() > v2e[best].size()) { best = v; }
+      }
+      MFEM_VERIFY(best >= 0, "the mesh has no inner vertex");
+      Array<int> one(1);
+      one[0] = best;
+      add("inner vertex", one, static_cast<int>(v2e[best].size()));
+   }
+   MFEM_VERIFY(pts.size() == 4, "the mesh has no inner edge");
+   return pts;
+}
+
+int SourceChecks(int argc, char *argv[])
+{
+   const int rank = Mpi::WorldRank();
+   const std::string mesh_path = ArgStr(argc, argv, "--mesh", "");
+   const int p = std::atoi(ArgStr(argc, argv, "--order", "0").c_str());
+   const std::string dump = ArgStr(argc, argv, "--dump-load", "");
+   MFEM_VERIFY(!mesh_path.empty() && p >= 1 && p <= 6, "--source-checks needs --mesh PATH --order P");
+   Mesh smesh(mesh_path.c_str(), 1, 1);
+   std::vector<TestPoint> pts = PickTestPoints(smesh);
+   real_t hmin = 1e300;
+   for (int ed = 0; ed < smesh.GetNEdges(); ed++)
+   {
+      Array<int> edv;
+      smesh.GetEdgeVertices(ed, edv);
+      const real_t *a = smesh.GetVertex(edv[0]), *b = smesh.GetVertex(edv[1]);
+      hmin = std::min(hmin, std::sqrt((a[0] - b[0]) * (a[0] - b[0]) + (a[1] - b[1]) * (a[1] - b[1])
+                                      + (a[2] - b[2]) * (a[2] - b[2])));
+   }
+   // the cut is made here so that each local element is known by its number
+   // in the mesh file (local elements keep the file's order)
+   int *part = smesh.GeneratePartitioning(Mpi::WorldSize());
+   ParMesh pmesh(MPI_COMM_WORLD, smesh, part);
+   std::vector<int> file_elem;
+   for (int e = 0; e < smesh.GetNE(); e++) { if (part[e] == rank) { file_elem.push_back(e); } }
+   delete [] part;
+   MFEM_VERIFY(static_cast<int>(file_elem.size()) == pmesh.GetNE(), "local element count");
+   for (int e = 0; e < pmesh.GetNE(); e++)
+   {
+      Vector c0(3), c1(3);
+      pmesh.GetElementCenter(e, c0);
+      smesh.GetElementCenter(file_elem[e], c1);
+      c0 -= c1;
+      MFEM_VERIFY(c0.Normlinf() == 0.0, "local element " << e << " is not element "
+                  << file_elem[e] << " of the mesh file");
+   }
+   BoundaryConfig bc;
+   for (int i = 0; i < pmesh.bdr_attributes.Size(); i++)
+   {
+      if (pmesh.bdr_attributes[i] == 1) { bc.natural_attrs.insert(1); }
+      else { bc.absorbing_attrs.insert(pmesh.bdr_attributes[i]); }
+   }
+   bc.fault_attr = 99;
+   MaterialField material = MaterialField::MakeConstant(32.03812032e9, 32.03812032e9, 2670.0);
+   NitscheWaveOperator op(pmesh, p, material, bc);
+   ParFiniteElementSpace &fes = op.Elasticity().GetFESpace();
+
+   // a general symmetric tensor (not a double couple: the trace is not zero),
+   // a different one per source
+   std::vector<PointSourceSpec> specs;
+   for (size_t k = 0; k < pts.size(); k++)
+   {
+      PointSourceSpec s;
+      for (int d = 0; d < 3; d++) { s.x[d] = pts[k].x[d]; }
+      const real_t base[6] = {1.3e16, -0.7e16, 0.4e16, 2.1e16, -1.6e16, 0.9e16};
+      for (int c = 0; c < 6; c++) { s.m[c] = base[(c + k) % 6] * (1.0 + 0.25 * k); }
+      s.t0 = 0.0;
+      s.fc = 1.0;
+      specs.push_back(s);
+   }
+   PointSourceLoad load(fes, specs);
+
+   // node coordinates in the layout of the space
+   ParGridFunction X(&fes);
+   VectorFunctionCoefficient xcoef(3, [](const Vector &x, Vector &y) { y = x; });
+   X.ProjectCoefficient(xcoef);
+
+   int fail = 0;
+   auto check = [&](bool ok, const std::string &what)
+   {
+      if (rank == 0) { std::cout << (ok ? "PASS " : "FAIL ") << what << "\n"; }
+      fail += !ok;
+   };
+   const int nd = fes.GetNDofs();
+   Vector b;
+   std::ofstream fd;
+   if (!dump.empty())
+   {
+      fd.open(dump + ".r" + std::to_string(rank));
+      MFEM_VERIFY(fd.good(), "--dump-load: cannot open " << dump << ".r" << rank);
+      fd << std::setprecision(17);
+   }
+   for (int k = 0; k < load.NumSources(); k++)
+   {
+      real_t M[3][3];
+      PointSourceLoad::Tensor(specs[k].m, M);
+      real_t normM = 0.0;
+      for (int i = 0; i < 3; i++) { for (int j = 0; j < 3; j++) { normM += M[i][j] * M[i][j]; } }
+      normM = std::sqrt(normM);
+      load.SourceVector(k, b);
+      real_t sums[12];   // net force (3), first moment (9)
+      for (real_t &s : sums) { s = 0.0; }
+      for (int a = 0; a < nd; a++)
+      {
+         for (int i = 0; i < 3; i++)
+         {
+            const real_t bi = b(fes.DofToVDof(a, i));
+            sums[i] += bi;
+            for (int kk = 0; kk < 3; kk++)
+            {
+               sums[3 + 3 * i + kk] += bi * (X(fes.DofToVDof(a, kk)) - specs[k].x[kk]);
+            }
+         }
+      }
+      MPI_Allreduce(MPI_IN_PLACE, sums, 12, MPITypeMap<real_t>::mpi_type, MPI_SUM, MPI_COMM_WORLD);
+      const real_t net = std::sqrt(sums[0] * sums[0] + sums[1] * sums[1] + sums[2] * sums[2]);
+      real_t dm = 0.0;
+      for (int i = 0; i < 3; i++)
+      {
+         for (int j = 0; j < 3; j++)
+         {
+            const real_t d = sums[3 + 3 * i + j] - M[i][j];
+            dm += d * d;
+         }
+      }
+      dm = std::sqrt(dm);
+      std::ostringstream w3, w1, w2;
+      w3 << "U3 p" << p << " " << pts[k].what << ": held by " << load.NumCopies(k)
+         << " element(s), the mesh tables say " << pts[k].count;
+      check(load.NumCopies(k) == pts[k].count, w3.str());
+      w1 << std::setprecision(3) << "U1 p" << p << " " << pts[k].what << ": |sum b| = " << net
+         << " N, |M|/h = " << normM / hmin << " N, ratio " << net / (normM / hmin)
+         << " (needs <= 1e-12)";
+      check(net <= 1e-12 * normM / hmin, w1.str());
+      w2 << std::setprecision(3) << "U2 p" << p << " " << pts[k].what
+         << ": |sum b (x - x_s)^T - M| / |M| = " << dm / normM << " (needs <= 1e-12)";
+      check(dm <= 1e-12 * normM, w2.str());
+      if (fd.is_open())
+      {
+         Array<int> vdofs;
+         for (int e = 0; e < pmesh.GetNE(); e++)
+         {
+            fes.GetElementVDofs(e, vdofs);
+            const int nde = vdofs.Size() / 3;
+            for (int i = 0; i < 3; i++)
+            {
+               for (int a = 0; a < nde; a++)
+               {
+                  const real_t v = b(vdofs[i * nde + a]);
+                  if (v != 0.0)
+                  {
+                     fd << k << " " << file_elem[e] << " " << i << " " << a
+                        << " " << v << "\n";
+                  }
+               }
+            }
+         }
+      }
+   }
+   // the Brune function: against its plain formula in long double (which
+   // keeps 19 digits, so about 1e-19 / s of relative error), and for very
+   // small w against the first three terms of its series
+   {
+      real_t worst = 0.0, worst_small = 0.0;
+      for (real_t fc : {0.1, 0.724, 3.0})
+      {
+         for (real_t tau : {1e-3, 0.01, 0.05, 0.3, 1.0, 4.0, 40.0})
+         {
+            const long double w = 2.0L * 3.14159265358979323846264338327950288L * fc * tau;
+            const long double ref = 1.0L - (1.0L + w) * std::exp(-w);
+            worst = std::max(worst, static_cast<real_t>(
+                                std::abs((PointSourceLoad::Brune(tau, fc) - ref) / ref)));
+         }
+         for (real_t tau : {1e-9, 1e-7, 1e-5})
+         {
+            const real_t w = 2.0 * M_PI * fc * tau;
+            const real_t ref = 0.5 * w * w * (1.0 - 2.0 * w / 3.0 + 0.25 * w * w);
+            worst_small = std::max(worst_small, std::abs(PointSourceLoad::Brune(tau, fc) / ref - 1.0));
+         }
+      }
+      std::ostringstream wb;
+      wb << std::setprecision(3) << "Brune function: largest relative difference from the plain "
+         "formula in long double " << worst << " (w from 6e-4 to 750; needs <= 1e-12), from the "
+         "series' first terms at w below 2e-4 " << worst_small << " (needs <= 1e-11); zero at tau <= 0";
+      check(worst <= 1e-12 && worst_small <= 1e-11 && PointSourceLoad::Brune(0.0, 1.0) == 0.0
+            && PointSourceLoad::Brune(-1.0, 1.0) == 0.0, wb.str());
+   }
+   return fail ? 1 : 0;
+}
+
+int CompareLoad(int argc, char *argv[])
+{
+   MFEM_VERIFY(Mpi::WorldSize() == 1, "--compare-load runs on one rank");
+   std::string A, B;
+   int na = 0, nb = 0;
+   for (int i = 1; i + 4 < argc; i++)
+   {
+      if (std::string(argv[i]) == "--compare-load")
+      {
+         A = argv[i + 1]; na = std::atoi(argv[i + 2]); B = argv[i + 3]; nb = std::atoi(argv[i + 4]);
+      }
+   }
+   MFEM_VERIFY(na >= 1 && nb >= 1, "--compare-load A NA B NB");
+   const real_t tol = std::atof(ArgStr(argc, argv, "--tol", "1e-13").c_str());
+   using Key = std::tuple<int, long long, int, int>;
+   auto read = [](const std::string &path, int n)
+   {
+      std::map<Key, real_t> m;
+      for (int r = 0; r < n; r++)
+      {
+         std::ifstream f(path + ".r" + std::to_string(r));
+         MFEM_VERIFY(f.good(), "cannot open " << path << ".r" << r);
+         int k, c, a;
+         long long e;
+         real_t v;
+         while (f >> k >> e >> c >> a >> v)
+         {
+            MFEM_VERIFY(m.emplace(Key(k, e, c, a), v).second, path << ": an entry is there twice");
+         }
+      }
+      return m;
+   };
+   const std::map<Key, real_t> ma = read(A, na), mb = read(B, nb);
+   std::map<int, real_t> vmax;
+   for (const auto &kv : ma) { vmax[std::get<0>(kv.first)] = std::max(vmax[std::get<0>(kv.first)], std::abs(kv.second)); }
+   long missing = 0;
+   real_t worst = 0.0;
+   for (const auto &kv : ma)
+   {
+      const auto it = mb.find(kv.first);
+      if (it == mb.end()) { missing++; continue; }
+      worst = std::max(worst, std::abs(kv.second - it->second) / vmax[std::get<0>(kv.first)]);
+   }
+   for (const auto &kv : mb) { missing += ma.count(kv.first) == 0; }
+   const bool ok = missing == 0 && worst <= tol && !ma.empty();
+   std::cout << std::setprecision(3) << "compare-load " << A << " (" << na << " rank(s)) " << B
+             << " (" << nb << " rank(s)): " << ma.size() << " and " << mb.size() << " entries, "
+             << missing << " without a partner, largest relative difference " << worst
+             << " (needs <= " << tol << "): " << (ok ? "PASS" : "FAIL") << "\n";
+   return ok ? 0 : 1;
+}
+
 } // namespace
 
 int main(int argc, char *argv[])
@@ -290,11 +667,14 @@ int main(int argc, char *argv[])
    if (HasFlag(argc, argv, "--write-mesh")) { return WriteMesh(argc, argv); }
    if (HasFlag(argc, argv, "--reference")) { return Reference(argc, argv); }
    if (HasFlag(argc, argv, "--compare")) { return Compare(argc, argv); }
+   if (HasFlag(argc, argv, "--source-checks")) { return SourceChecks(argc, argv); }
+   if (HasFlag(argc, argv, "--compare-load")) { return CompareLoad(argc, argv); }
    if (Mpi::WorldRank() == 0)
    {
       std::cerr << "usage: seas_test_wave_prop --write-mesh PATH [--n N] [--half-width L] |"
                    " --reference --config DECK --steps N --dump PATH [--matrix-free 0|1] |"
-                   " --compare A B [--tol X]\n";
+                   " --compare A B [--tol X] | --source-checks --mesh PATH --order P"
+                   " [--dump-load PATH] | --compare-load A NA B NB [--tol X]\n";
    }
    return 2;
 }

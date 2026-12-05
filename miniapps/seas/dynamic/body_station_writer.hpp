@@ -37,6 +37,7 @@
 
 #include "mfem.hpp"
 #include "fault_station_file.hpp"
+#include "tet_point_search.hpp"
 
 #include <algorithm>
 #include <array>
@@ -55,37 +56,15 @@ namespace seas
 class BodyStationWriter
 {
 public:
-   /// Barycentric tolerance: a point counts as inside a tetrahedron when its
-   /// four barycentric coordinates are >= -kTol.
-   static constexpr real_t kTol = 1e-9;
-
    /// Vp, Vs, rho of local element e, for the file header (optional).
    using MaterialFn = std::function<void(int e, real_t &vp, real_t &vs, real_t &rho)>;
 
-   /// Barycentric coordinates of P in the tetrahedron with corners V[0..3];
-   /// false when the tetrahedron is degenerate.
+   /// Barycentric tolerance and coordinates: those of the shared point search
+   /// (tet_point_search.hpp).
+   static constexpr real_t kTol = TetPointSearch::kTol;
    static bool Barycentric(const real_t V[4][3], const real_t P[3], real_t lam[4])
    {
-      real_t a[3], b[3], c[3], p[3];
-      for (int d = 0; d < 3; d++)
-      {
-         a[d] = V[1][d] - V[0][d];
-         b[d] = V[2][d] - V[0][d];
-         c[d] = V[3][d] - V[0][d];
-         p[d] = P[d] - V[0][d];
-      }
-      auto det3 = [](const real_t *x, const real_t *y, const real_t *z)
-      {
-         return x[0] * (y[1] * z[2] - y[2] * z[1]) - x[1] * (y[0] * z[2] - y[2] * z[0])
-                + x[2] * (y[0] * z[1] - y[1] * z[0]);
-      };
-      const real_t det = det3(a, b, c);
-      if (det == 0.0) { return false; }
-      lam[1] = det3(p, b, c) / det;
-      lam[2] = det3(a, p, c) / det;
-      lam[3] = det3(a, b, p) / det;
-      lam[0] = 1.0 - lam[1] - lam[2] - lam[3];
-      return true;
+      return TetPointSearch::Barycentric(V, P, lam);
    }
 
    /// Collective.  `fes`: the displacement space (vector, on tetrahedra);
@@ -115,33 +94,13 @@ public:
       {
          MFEM_VERIFY(pm.GetElementGeometry(e) == Geometry::TETRAHEDRON,
                      "body stations: element " << e << " is not a tetrahedron");
-         Array<int> vert;
-         pm.GetElementVertices(e, vert);
          real_t V[4][3], lo[3], hi[3];
-         for (int i = 0; i < 4; i++)
-         {
-            const real_t *x = pm.GetVertex(vert[i]);
-            for (int d = 0; d < 3; d++)
-            {
-               V[i][d] = x[d];
-               lo[d] = (i == 0) ? x[d] : std::min(lo[d], x[d]);
-               hi[d] = (i == 0) ? x[d] : std::max(hi[d], x[d]);
-            }
-         }
-         const real_t pad = 1e-6 * std::max({hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]});
+         TetPointSearch::Corners(pm, e, V, lo, hi);
          for (int s = 0; s < ns_; s++)
          {
-            const real_t *P = st[s].x;
-            if (P[0] < lo[0] - pad || P[0] > hi[0] + pad || P[1] < lo[1] - pad
-                || P[1] > hi[1] + pad || P[2] < lo[2] - pad || P[2] > hi[2] + pad) { continue; }
             real_t lam[4];
-            if (!Barycentric(V, P, lam)) { continue; }
-            if (std::min({lam[0], lam[1], lam[2], lam[3]}) < -kTol) { continue; }
-            // the reference point: MFEM's tetrahedron has vertex 0 at the
-            // origin and vertices 1, 2, 3 on the axes
-            IntegrationPoint ip;
-            ip.Set3(std::max(lam[1], real_t(0.0)), std::max(lam[2], real_t(0.0)),
-                    std::max(lam[3], real_t(0.0)));
+            if (!TetPointSearch::Holds(V, lo, hi, st[s].x, lam)) { continue; }
+            const IntegrationPoint ip = TetPointSearch::RefPoint(lam);
             Copy c;
             c.s = s;
             const FiniteElement *fe = fes.GetFE(e);

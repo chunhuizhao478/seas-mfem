@@ -1,0 +1,58 @@
+# Wave driver, phase W2 (wave plan rev7): the box of w1_box.toml, at rest, with
+# two point sources.  Used by the gates S-1 and GD1
+# (tests/verification/run_wave_prop_gates.sh), which pass the mesh with --mesh
+# and the order with --order.  A test deck: the box mesh (15 km cells) does not
+# resolve these sources.
+
+[meta]
+schema_version = 1
+description = "W2 box: free surface, absorbing walls, at rest, two point sources"
+
+[problem]
+tag = "w2_box_source"
+
+[mesh]
+# written by: seas_test_wave_prop --write-mesh w1_box.mesh --n 2
+path = "w1_box.mesh"
+order = 5
+
+[material_constant_fallback]
+# granite of TPV205: vp 6000 m/s, vs 3464 m/s
+lambda = 32.03812032e9
+mu = 32.03812032e9
+rho = 2670.0
+
+[boundary]
+natural_attrs = [1]
+absorbing_attrs = [5]
+
+[numerics]
+cfl = 0.9
+
+[time]
+tfinal = 20.0
+dt_max = 1.0
+
+[output]
+output_dir = "out_w2_box_source"
+
+# Source 1, inside one element.  Written by:
+#   python3 scripts/wave/make_source.py --mw 5 --lat 33.86 --lon -118.46 \
+#       --depth-km 8.3 --strike 40 --dip 60 --rake 30 --vs 3500 \
+#       --origin-en 361845.79123226623 3751792.07838661596
+#   (M0 = 3.981072e+16 N m, grid convergence -0.8136 deg)
+[[source.point]]
+x = [3100.0, -4200.0, -8300.0]
+moment_tensor = [1.966543666253902e+16, -3.690398281894271e+16, 1.72385461564037e+16, 1.2875149864682592e+16, 1.8799701806277524e+16, 6541751303001874.0]
+t0 = 0.0
+stf = "brune"
+f_c = 0.724387936582729
+
+# Source 2, typed by hand: on a mesh vertex (held by 48 elements), a tensor
+# with a volume part, starting later.
+[[source.point]]
+x = [0.0, 0.0, -15000.0]
+moment_tensor = [0.8e16, -0.3e16, 1.1e16, 0.5e16, -0.9e16, 0.2e16]
+t0 = 0.1
+stf = "brune"
+f_c = 2.0

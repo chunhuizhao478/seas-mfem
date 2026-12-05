@@ -3064,6 +3064,7 @@ TEST_NITSCHE_P1_SRC = tests/verification/test_nitsche_p1.cpp
 TEST_NITSCHE_P1_OBJ = $(TEST_NITSCHE_P1_SRC:.cpp=.o)
 $(TEST_NITSCHE_P1_OBJ): %.o: $(SRC)%.cpp $(SEAS_HEADERS) \
                              domain/nitsche_wave_operator.hpp \
+                             domain/point_source_load.hpp dynamic/tet_point_search.hpp \
                              $(MFEM_LIB_FILE) $(CONFIG_MK)
 	@mkdir -p $(@D)
 	$(MFEM_CXX) $(MFEM_FLAGS) $(SEAS_INCLUDES) $(HDF5_INCFLAGS) -DSEAS_USE_MPI \
@@ -3084,6 +3085,7 @@ TEST_NITSCHE_P2_SRC = tests/verification/test_nitsche_p2.cpp
 TEST_NITSCHE_P2_OBJ = $(TEST_NITSCHE_P2_SRC:.cpp=.o)
 $(TEST_NITSCHE_P2_OBJ): %.o: $(SRC)%.cpp $(SEAS_HEADERS) \
                              domain/nitsche_wave_operator.hpp \
+                             domain/point_source_load.hpp dynamic/tet_point_search.hpp \
                              domain/nitsche_mass.hpp \
                              $(MFEM_LIB_FILE) $(CONFIG_MK)
 	@mkdir -p $(@D)
@@ -3107,6 +3109,7 @@ TEST_NITSCHE_P3_OBJ = $(TEST_NITSCHE_P3_SRC:.cpp=.o)
 $(TEST_NITSCHE_P3_OBJ): %.o: $(SRC)%.cpp $(SEAS_HEADERS) \
                              domain/nitsche_material_sample.hpp \
                              domain/nitsche_wave_operator.hpp \
+                             domain/point_source_load.hpp dynamic/tet_point_search.hpp \
                              domain/nitsche_mass.hpp \
                              solver/nitsche_cfl.hpp \
                              $(MFEM_LIB_FILE) $(CONFIG_MK)
@@ -3128,6 +3131,7 @@ TEST_NITSCHE_LTS_OBJ = $(TEST_NITSCHE_LTS_SRC:.cpp=.o)
 $(TEST_NITSCHE_LTS_OBJ): %.o: $(SRC)%.cpp $(SEAS_HEADERS) \
                              domain/nitsche_material_sample.hpp \
                              domain/nitsche_wave_operator.hpp \
+                             domain/point_source_load.hpp dynamic/tet_point_search.hpp \
                              domain/nitsche_mass.hpp \
                              solver/nitsche_cfl.hpp \
                              solver/nitsche_lts_setup.hpp \
@@ -3157,6 +3161,7 @@ TEST_NITSCHE_KV_OBJ = $(TEST_NITSCHE_KV_SRC:.cpp=.o)
 $(TEST_NITSCHE_KV_OBJ): %.o: $(SRC)%.cpp $(SEAS_HEADERS) \
                              domain/nitsche_material_sample.hpp \
                              domain/nitsche_wave_operator.hpp \
+                             domain/point_source_load.hpp dynamic/tet_point_search.hpp \
                              domain/nitsche_mass.hpp \
                              solver/nitsche_cfl.hpp \
                              $(MFEM_LIB_FILE) $(CONFIG_MK)
@@ -3213,6 +3218,7 @@ TEST_NITSCHE_RHEOLOGY_SRC = tests/verification/test_nitsche_rheology.cpp
 TEST_NITSCHE_RHEOLOGY_OBJ = $(TEST_NITSCHE_RHEOLOGY_SRC:.cpp=.o)
 $(TEST_NITSCHE_RHEOLOGY_OBJ): %.o: $(SRC)%.cpp $(SEAS_HEADERS) \
                              domain/nitsche_wave_operator.hpp \
+                             domain/point_source_load.hpp dynamic/tet_point_search.hpp \
                              friction/fault_closure.hpp \
                              solver/nitsche_cfl.hpp \
                              $(MFEM_LIB_FILE) $(CONFIG_MK)
@@ -3240,6 +3246,7 @@ TEST_NITSCHE_P4_OBJ = $(TEST_NITSCHE_P4_SRC:.cpp=.o)
 $(TEST_NITSCHE_P4_OBJ): %.o: $(SRC)%.cpp $(SEAS_HEADERS) \
                              domain/nitsche_material_sample.hpp \
                              domain/nitsche_wave_operator.hpp \
+                             domain/point_source_load.hpp dynamic/tet_point_search.hpp \
                              domain/nitsche_mass.hpp \
                              integrator/dg_absorbing_bc_integrator.hpp \
                              solver/nitsche_cfl.hpp \
@@ -3266,6 +3273,7 @@ $(TEST_NITSCHE_P5_OBJ): %.o: $(SRC)%.cpp $(SEAS_HEADERS) \
                              friction/fault_closure.hpp \
                              friction/rate_state_closure.hpp \
                              domain/nitsche_wave_operator.hpp \
+                             domain/point_source_load.hpp dynamic/tet_point_search.hpp \
                              solver/nitsche_cfl.hpp \
                              $(MFEM_LIB_FILE) $(CONFIG_MK)
 	@mkdir -p $(@D)
@@ -3290,8 +3298,10 @@ TEST_NITSCHE_TPV_SETUP_SRC = tests/verification/test_nitsche_tpv_setup.cpp
 TEST_NITSCHE_TPV_SETUP_OBJ = $(TEST_NITSCHE_TPV_SETUP_SRC:.cpp=.o)
 $(TEST_NITSCHE_TPV_SETUP_OBJ): %.o: $(SRC)%.cpp $(SEAS_HEADERS) \
                              domain/nitsche_wave_operator.hpp \
+                             domain/point_source_load.hpp dynamic/tet_point_search.hpp \
                              dynamic/fault_side_stations.hpp \
                              dynamic/body_station_writer.hpp \
+                             dynamic/tet_point_search.hpp \
                              dynamic/fault_station_file.hpp \
                              dynamic/nitsche_deck_fields.hpp \
                              dynamic/nitsche_table_material.hpp \
@@ -3343,6 +3353,7 @@ TEST_BODY_STATIONS_SRC = tests/unit/test_body_stations.cpp
 TEST_BODY_STATIONS_OBJ = $(TEST_BODY_STATIONS_SRC:.cpp=.o)
 $(TEST_BODY_STATIONS_OBJ): %.o: $(SRC)%.cpp \
                              dynamic/body_station_writer.hpp \
+                             dynamic/tet_point_search.hpp \
                              dynamic/fault_station_file.hpp \
                              $(MFEM_LIB_FILE) $(CONFIG_MK)
 	@mkdir -p $(@D)
@@ -3458,6 +3469,7 @@ TEST_NITSCHE_TPV102_INLINE_SRC = tests/verification/test_nitsche_tpv102_inline.c
 TEST_NITSCHE_TPV102_INLINE_OBJ = $(TEST_NITSCHE_TPV102_INLINE_SRC:.cpp=.o)
 $(TEST_NITSCHE_TPV102_INLINE_OBJ): %.o: $(SRC)%.cpp $(SEAS_HEADERS) \
                              domain/nitsche_wave_operator.hpp \
+                             domain/point_source_load.hpp dynamic/tet_point_search.hpp \
                              domain/elasticity_operator_penalty.inl \
                              fault/fault_orientation.hpp \
                              fault/fault_frame.hpp \
@@ -3499,6 +3511,7 @@ TEST_NITSCHE_PC_SRC = tests/verification/test_nitsche_pc.cpp
 TEST_NITSCHE_PC_OBJ = $(TEST_NITSCHE_PC_SRC:.cpp=.o)
 $(TEST_NITSCHE_PC_OBJ): %.o: $(SRC)%.cpp $(SEAS_HEADERS) \
                              domain/nitsche_wave_operator.hpp \
+                             domain/point_source_load.hpp dynamic/tet_point_search.hpp \
                              domain/elasticity_operator_penalty.inl \
                              fault/fault_orientation.hpp \
                              fault/fault_frame.hpp \
@@ -3529,6 +3542,7 @@ TEST_NITSCHE_HOOK_SPY_SRC = tests/verification/test_nitsche_hook_spy.cpp
 TEST_NITSCHE_HOOK_SPY_OBJ = $(TEST_NITSCHE_HOOK_SPY_SRC:.cpp=.o)
 $(TEST_NITSCHE_HOOK_SPY_OBJ): %.o: $(SRC)%.cpp $(SEAS_HEADERS) \
                              domain/nitsche_wave_operator.hpp \
+                             domain/point_source_load.hpp dynamic/tet_point_search.hpp \
                              domain/elasticity_operator_penalty.inl \
                              fault/fault_orientation.hpp \
                              fault/fault_frame.hpp \
@@ -3584,6 +3598,7 @@ TEST_NITSCHE_LSW_INLINE_SRC = tests/verification/test_nitsche_lsw_inline.cpp
 TEST_NITSCHE_LSW_INLINE_OBJ = $(TEST_NITSCHE_LSW_INLINE_SRC:.cpp=.o)
 $(TEST_NITSCHE_LSW_INLINE_OBJ): %.o: $(SRC)%.cpp $(SEAS_HEADERS) \
                              domain/nitsche_wave_operator.hpp \
+                             domain/point_source_load.hpp dynamic/tet_point_search.hpp \
                              domain/nitsche_energy.hpp \
                              domain/elasticity_operator_penalty.inl \
                              fault/fault_orientation.hpp \
@@ -3646,6 +3661,7 @@ TEST_NITSCHE_OPTIONS_SRC = tests/verification/test_nitsche_options.cpp
 TEST_NITSCHE_OPTIONS_OBJ = $(TEST_NITSCHE_OPTIONS_SRC:.cpp=.o)
 $(TEST_NITSCHE_OPTIONS_OBJ): %.o: $(SRC)%.cpp $(SEAS_HEADERS) $(NITSCHE_OPT_HEADERS) \
                              domain/nitsche_wave_operator.hpp \
+                             domain/point_source_load.hpp dynamic/tet_point_search.hpp \
                              friction/fault_closure.hpp \
                              friction/slip_weakening_closure.hpp \
                              friction/forced_rupture.hpp \
@@ -3671,6 +3687,7 @@ NITSCHE_DYN_DRIVER_SRC = drivers/nitsche_dyn_driver.cpp
 NITSCHE_DYN_DRIVER_OBJ = $(NITSCHE_DYN_DRIVER_SRC:.cpp=.o)
 $(NITSCHE_DYN_DRIVER_OBJ): %.o: $(SRC)%.cpp $(SEAS_HEADERS) \
                              domain/nitsche_wave_operator.hpp \
+                             domain/point_source_load.hpp dynamic/tet_point_search.hpp \
                              domain/nitsche_mass.hpp \
                              solver/nitsche_cfl.hpp \
                              integrator/dg_elasticity_ip_combined_integrator.hpp \
@@ -3683,6 +3700,7 @@ $(NITSCHE_DYN_DRIVER_OBJ): %.o: $(SRC)%.cpp $(SEAS_HEADERS) \
                              dynamic/fault_station_file.hpp \
                              dynamic/fault_side_stations.hpp \
                              dynamic/body_station_writer.hpp \
+                             dynamic/tet_point_search.hpp \
                              dynamic/nitsche_deck_fields.hpp \
                              dynamic/nitsche_table_material.hpp \
                              io/data_field_3d.hpp \
@@ -3720,7 +3738,8 @@ WAVE_PROP_HEADERS = wave/wave_deck.hpp wave/wave_initial_field.hpp \
                     domain/nitsche_sipg_operator.hpp solver/nitsche_cfl.hpp \
                     spatial/code/spatial_friction.hpp dynamic/nitsche_deck_fields.hpp \
                     dynamic/nitsche_table_material.hpp io/data_field_3d.hpp \
-                    dynamic/heterogeneous_material.hpp common/seas_device.hpp
+                    dynamic/heterogeneous_material.hpp common/seas_device.hpp \
+                    domain/point_source_load.hpp dynamic/tet_point_search.hpp
 $(WAVE_PROP_DRIVER_OBJ): %.o: $(SRC)%.cpp $(SEAS_HEADERS) $(WAVE_PROP_HEADERS) \
                            $(MFEM_LIB_FILE) $(CONFIG_MK)
 	@mkdir -p $(@D)
@@ -3741,6 +3760,7 @@ TEST_WAVE_PROP_OBJ = $(TEST_WAVE_PROP_SRC:.cpp=.o)
 $(TEST_WAVE_PROP_OBJ): %.o: $(SRC)%.cpp $(SEAS_HEADERS) wave/wave_initial_field.hpp \
                          domain/nitsche_wave_operator.hpp domain/nitsche_mass.hpp \
                          domain/nitsche_sipg_operator.hpp solver/nitsche_cfl.hpp \
+                         domain/point_source_load.hpp dynamic/tet_point_search.hpp \
                          $(MFEM_LIB_FILE) $(CONFIG_MK)
 	@mkdir -p $(@D)
 	$(MFEM_CXX) $(MFEM_FLAGS) $(SEAS_INCLUDES) $(TOML_FLAGS) -DSEAS_USE_MPI -c $< -o $@

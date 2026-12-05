@@ -3,7 +3,7 @@ title: "Wave driver without a fault: implementation"
 feature: cvmsi-wave
 kind: implementation
 branch: scec-wave-propagation
-doc_revision: 1
+doc_revision: 2
 updated: 2026-12-04
 ---
 
@@ -13,7 +13,7 @@ Part of the [CVM-SI wave propagation feature](../README.md). Theory (T1 to T5, c
 
 **Code:** branch `scec-wave-propagation`; code links are relative (same commit as this doc).
 
-**What this part does:** `seas_wave_prop_driver` is a thin main program for runs with no fault (wave plan rev7, section 5.4, phase W1). It reads a deck, builds the same wave operator as the rupture driver with the fault left out, and advances it with MFEM's central-difference solver, on the host or on a device. It has no source yet (phase W2) and writes only a log; a start displacement lets the tests move something.
+**What this part does:** `seas_wave_prop_driver` is a thin main program for runs with no fault (wave plan rev7, section 5.4, phase W1). It reads a deck, builds the same wave operator as the rupture driver with the fault left out, and advances it with MFEM's central-difference solver, on the host or on a device. Point sources (phase W2) are described in their own docs ([theory](../theory/point-source.md), [implementation](point-source.md)); this doc covers the driver without them. The driver writes only a log; a start displacement lets the tests move something without a source.
 
 ## 1. Workflow
 
@@ -48,15 +48,16 @@ A wave deck has the format of a Nitsche rupture deck without the fault's tables.
 | `[numerics] kv_eta` | 0 (off) | Kelvin-Voigt damping over every element (theory T2.4), with the rupture driver's default scaling. Its other scalings (`kv_scale`, `kv_length`) are not wave-deck keys: no gate of this driver runs them |
 | `[time] tfinal` | required | end time $T$ (s) |
 | `[time] dt_max` | required | $\Delta t_{\max}$ of theory (T4.1) (s) |
-| `[output] output_dir` | required | reserved for the outputs of phases W2 and W4; W1 writes no file there |
+| `[output] output_dir` | required | reserved for the outputs of later phases (stations, surface output); no file is written there yet |
 | `[initial_condition] kind` | absent = start at rest | `"box_sine"`: theory (T5.1) |
 | `[initial_condition] amplitude_m` | required with `kind` | $\mathbf a$ of theory (T5.1), three numbers (m) |
+| `[[source.point]]` | absent = no source | one table per point source; keys in the [point-source doc](point-source.md), section 2 |
 
 Refused with a message: `[friction]`, `[stress]`, `[nucleation]`, `[fault_geometry]`, `[hypocenter]`, `[pore_pressure]`, `[stress_region]`, `[prestress_depth_table]`, `[fault_tip_lock]`, `[rheology]`, `[velocity]`, `[meta] law`, `[boundary] fault_attr`, `[material] kind = "sidecar_hdf5"` (the 3-D table comes with phase W6) and `"halfspace_across_fault"`.
 
 ### 2.2 Command line
 
-Parsed in [`main` · `wave_prop_driver.cpp:101`](../../../../drivers/wave_prop_driver.cpp#L101).
+Parsed in [`main` · `wave_prop_driver.cpp:105`](../../../../drivers/wave_prop_driver.cpp#L105).
 
 | Key | Default | Meaning |
 |---|---|---|
@@ -74,12 +75,12 @@ Parsed in [`main` · `wave_prop_driver.cpp:101`](../../../../drivers/wave_prop_d
 
 ### 3.1 `LoadWaveDeck`
 
-[`LoadWaveDeck` · `wave_deck.hpp:86`](../../../../wave/wave_deck.hpp#L86)
+[`LoadWaveDeck` · `wave_deck.hpp:92`](../../../../wave/wave_deck.hpp#L92)
 
 - Reads a wave deck and returns the shared loader's configuration plus the deck's own tree.
 - **In:** path of the deck. **Out:** `WaveDeck` = configuration (`cfg`), the deck as written (`root`), and a boundary attribute that no list of the deck holds (`placeholder_fault_attr`).
 - Why the placeholders: the shared deck loader (`spatial/code/spatial_friction.cpp`, used by the rupture drivers and not edited) stops when a deck has no friction law, no `[stress]`, no `[pore_pressure]`, no `[velocity]` or no fault attribute. A copy of the wave deck gets these entries, describing a fault that the mesh does not have. Nothing reads them afterwards: the operator is built without a fault setup, and the driver checks that no mesh face carries the placeholder attribute (3.2). Decision D-09.
-- The copy goes to the loader as text. To make sure the loader sees exactly the numbers of the file, the text is parsed once more and compared with the copy, value for value ([`back == full` · `wave_deck.hpp:170`](../../../../wave/wave_deck.hpp#L170)).
+- The copy goes to the loader as text. To make sure the loader sees exactly the numbers of the file, the text is parsed once more and compared with the copy, value for value ([`back == full` · `wave_deck.hpp:177`](../../../../wave/wave_deck.hpp#L177)).
 
 ```text
 root = parse(deck file)
@@ -97,11 +98,11 @@ stop unless parse(text) == full
 cfg = ParseSpatialFrictionConfigString(text)
 ```
 
-The stable constants of the step rule sit in the same header: [`kWaveCeig` · `wave_deck.hpp:51`](../../../../wave/wave_deck.hpp#L51) (the values of the rupture driver and of the order benchmark; a third copy, because the rupture driver is not edited. Open point 5.3).
+The stable constants of the step rule sit in the same header: [`kWaveCeig` · `wave_deck.hpp:57`](../../../../wave/wave_deck.hpp#L57) (the values of the rupture driver and of the order benchmark; a third copy, because the rupture driver is not edited. Open point 5.3).
 
 ### 3.2 `main` of the driver
 
-[`main` · `wave_prop_driver.cpp:101`](../../../../drivers/wave_prop_driver.cpp#L101)
+[`main` · `wave_prop_driver.cpp:105`](../../../../drivers/wave_prop_driver.cpp#L105)
 
 - **In:** deck and command line (section 2). **Out:** the log; with `--dump-final` the final state.
 - Implements theory (T2.1), (T3.2) to (T3.6) through the operator and MFEM's solver, and (T4.1).
@@ -120,6 +121,7 @@ op = NitscheWaveOperator(pmesh, p, mat, bc, fault = none); stop if op has a faul
 dt = min(ComputeMaxDt(op.Sample(), pmesh, p, cfl * C(p)), dt_max);  op.SetTimeStep(dt)
 if kv_eta > 0: op.SetKelvinVoigt(...)            # every element
 op.SetMatrixFree(--matrix-free)
+if the deck has [[source.point]]: build the load, op.SetPointSources   # point-source doc 3.3
 N = ceil(tfinal/dt), at most --max-steps
 U = 0 or box-sine (3.3); Ud = 0; t = 0
 ode = CentralDifferenceSolver; ode.Init(op)
@@ -133,18 +135,18 @@ if --dump-final: write U, Ud of this rank
 
 Where the steps are in the code:
 
-- material: [`BuildNitscheDeckMaterial(cfg)` · `wave_prop_driver.cpp:231`](../../../../drivers/wave_prop_driver.cpp#L231), defined at [`BuildNitscheDeckMaterial` · `nitsche_deck_fields.hpp:101`](../../../../dynamic/nitsche_deck_fields.hpp#L101);
-- boundary check: [`is in neither` · `wave_prop_driver.cpp:257`](../../../../drivers/wave_prop_driver.cpp#L257);
-- material jumps on mesh faces (theory T2.3): [`CountElementsAcrossJumps` · `wave_prop_driver.cpp:268`](../../../../drivers/wave_prop_driver.cpp#L268);
-- operator: [`NitscheWaveOperator op` · `wave_prop_driver.cpp:285`](../../../../drivers/wave_prop_driver.cpp#L285), constructor at [`NitscheWaveOperator(ParMesh &mesh` · `nitsche_wave_operator.hpp:298`](../../../../domain/nitsche_wave_operator.hpp#L298);
-- step size (theory T4.1): [`ComputeMaxDt(op` · `wave_prop_driver.cpp:287`](../../../../drivers/wave_prop_driver.cpp#L287), defined at [`ComputeMaxDt` · `nitsche_cfl.hpp:69`](../../../../solver/nitsche_cfl.hpp#L69);
-- loop (theory T3.5): [`ode.Step` · `wave_prop_driver.cpp:392`](../../../../drivers/wave_prop_driver.cpp#L392).
+- material: [`BuildNitscheDeckMaterial(cfg)` · `wave_prop_driver.cpp:235`](../../../../drivers/wave_prop_driver.cpp#L235), defined at [`BuildNitscheDeckMaterial` · `nitsche_deck_fields.hpp:101`](../../../../dynamic/nitsche_deck_fields.hpp#L101);
+- boundary check: [`is in neither` · `wave_prop_driver.cpp:261`](../../../../drivers/wave_prop_driver.cpp#L261);
+- material jumps on mesh faces (theory T2.3): [`CountElementsAcrossJumps` · `wave_prop_driver.cpp:272`](../../../../drivers/wave_prop_driver.cpp#L272);
+- operator: [`NitscheWaveOperator op` · `wave_prop_driver.cpp:289`](../../../../drivers/wave_prop_driver.cpp#L289), constructor at [`NitscheWaveOperator(ParMesh &mesh` · `nitsche_wave_operator.hpp:299`](../../../../domain/nitsche_wave_operator.hpp#L299);
+- step size (theory T4.1): [`ComputeMaxDt(op` · `wave_prop_driver.cpp:291`](../../../../drivers/wave_prop_driver.cpp#L291), defined at [`ComputeMaxDt` · `nitsche_cfl.hpp:69`](../../../../solver/nitsche_cfl.hpp#L69);
+- loop (theory T3.5): [`ode.Step` · `wave_prop_driver.cpp:419`](../../../../drivers/wave_prop_driver.cpp#L419).
 
-What the operator does inside a step, for reference (existing code, not changed by this part):
+What the operator does inside a step, for reference (existing code; phase W1 changed none of it, phase W2 added the source term, see the point-source doc 3.2):
 
-- [`ImplicitSolve` · `nitsche_wave_operator.hpp:413`](../../../../domain/nitsche_wave_operator.hpp#L413) is called once per step by MFEM's `NewmarkSolver::Step` with $U^{n+1}$ and $V^\ast$ of theory (T3.2), (T3.3);
-- [`StepAcceleration_` · `nitsche_wave_operator.hpp:1511`](../../../../domain/nitsche_wave_operator.hpp#L1511) solves theory (T3.5) with the inverse of $M + \tfrac12\Delta t\,C$ per element;
-- [`UseDeviceStep_` · `nitsche_wave_operator.hpp:1539`](../../../../domain/nitsche_wave_operator.hpp#L1539) turns on the device step when a device is enabled and the product is matrix-free. It refuses prescribed-displacement walls, which a wave deck cannot have.
+- [`ImplicitSolve` · `nitsche_wave_operator.hpp:414`](../../../../domain/nitsche_wave_operator.hpp#L414) is called once per step by MFEM's `NewmarkSolver::Step` with $U^{n+1}$ and $V^\ast$ of theory (T3.2), (T3.3);
+- [`StepAcceleration_` · `nitsche_wave_operator.hpp:1522`](../../../../domain/nitsche_wave_operator.hpp#L1522) solves theory (T3.5) with the inverse of $M + \tfrac12\Delta t\,C$ per element;
+- [`UseDeviceStep_` · `nitsche_wave_operator.hpp:1550`](../../../../domain/nitsche_wave_operator.hpp#L1550) turns on the device step when a device is enabled and the product is matrix-free. It refuses prescribed-displacement walls, which a wave deck cannot have.
 
 ### 3.3 `ProjectBoxSine`
 
@@ -161,8 +163,8 @@ U = nodal values of u0
 
 ### 3.4 The gate helper `seas_test_wave_prop` and the gate script
 
-- [`WriteMesh` · `test_wave_prop.cpp:100`](../../../../tests/verification/test_wave_prop.cpp#L100): a box $[-L, L]^2 \times [-L, 0]$ of $2N \times 2N \times N$ hexahedra, 24 tetrahedra each; attribute 1 on the top face, 5 on the other five (the tags of the SeisSol mesh). **In:** `--n N` (2), `--half-width L` (30 000 m). **Out:** an MFEM mesh file.
-- [`Reference` · `test_wave_prop.cpp:136`](../../../../tests/verification/test_wave_prop.cpp#L136): the hand loop. It builds the operator itself, without `LoadWaveDeck` (it reads the few numbers it needs straight from the deck, including `kv_eta` and the layers of a layered material, and holds its own copy of $C(p)$), and writes out theory (T3.2) to (T3.6) operation for operation, as MFEM's `NewmarkSolver::Step` does. **In:** deck, mesh, order, steps. **Out:** `PATH.r<rank>`.
+- [`WriteMesh` · `test_wave_prop.cpp:128`](../../../../tests/verification/test_wave_prop.cpp#L128): a box $[-L, L]^2 \times [-L, 0]$ of $2N \times 2N \times N$ hexahedra, 24 tetrahedra each; attribute 1 on the top face, 5 on the other five (the tags of the SeisSol mesh). **In:** `--n N` (2), `--half-width L` (30 000 m). **Out:** an MFEM mesh file.
+- [`Reference` · `test_wave_prop.cpp:164`](../../../../tests/verification/test_wave_prop.cpp#L164): the hand loop. It builds the operator itself, without `LoadWaveDeck` (it reads the few numbers it needs straight from the deck, including `kv_eta` and the layers of a layered material, and holds its own copy of $C(p)$), and writes out theory (T3.2) to (T3.6) operation for operation, as MFEM's `NewmarkSolver::Step` does. **In:** deck, mesh, order, steps. **Out:** `PATH.r<rank>`.
 
 ```text
 a = op.Mult(x, v)                               # (T3.6)
@@ -172,8 +174,9 @@ repeat steps times:
     v += dt/2 a;  t += dt                       # (T3.4)
 ```
 
-- [`Compare` · `test_wave_prop.cpp:238`](../../../../tests/verification/test_wave_prop.cpp#L238): two dumps, rank by rank. `--tol 0`: every byte equal and the fields not zero. `--tol X`: $\lVert A - B\rVert \le X\,\lVert A\rVert$ for $U$ and for $\dot U$.
-- The gate script [`pair()` · `run_wave_prop_gates.sh:49`](../../../../tests/verification/run_wave_prop_gates.sh#L49) (`make test-wave-prop`) runs the gates of section 4 on the box of `wave/configs/w1_box.toml`; `pair` runs the driver and the hand loop on one deck and compares them. Each program run has a time limit (`W1_TIMEOUT`, 300 s), so a run that hangs fails its gate.
+- [`Compare` · `test_wave_prop.cpp:293`](../../../../tests/verification/test_wave_prop.cpp#L293): two dumps, rank by rank. `--tol 0`: every byte equal and the fields not zero. `--tol X`: $\lVert A - B\rVert \le X\,\lVert A\rVert$ for $U$ and for $\dot U$.
+- The helper's modes `--source-checks` and `--compare-load` and the W2 gates of the script are described in the point-source doc, sections 3.5 and 4 (U1 to U5, S-1, S-1r, GD1). `Reference` reads `[[source.point]]` tables itself and starts from rest when the deck has no `[initial_condition]`.
+- The gate script [`pair()` · `run_wave_prop_gates.sh:75`](../../../../tests/verification/run_wave_prop_gates.sh#L75) (`make test-wave-prop`) runs the gates of section 4 on the box of `wave/configs/w1_box.toml`; `pair` runs the driver and the hand loop on one deck and compares them. Each program run has a time limit (`W1_TIMEOUT`, 300 s), so a run that hangs fails its gate.
 
 ## 4. Tests and what they showed
 
@@ -186,7 +189,7 @@ All in the cloud container on 12-04 (host CPU; the "debug" device is MFEM's devi
 | D-1k | with Kelvin-Voigt damping (`kv_eta` 0.1, `cfl` 0.5): driver against hand loop byte for byte (matrix-free orders 2 and 5, assembled order 2; 1 and 2 ranks); debug device against host (orders 2 and 5; 1 and 2 ranks) | 6 of 6 byte-equal; device against host 4 of 4, largest difference $\dot U$ $8.3\times10^{-14}$ | `gates.out`, lines "D-1k" |
 | D-1m | layered material (two layers, jump at 15 km on a mesh surface): driver against hand loop byte for byte, order 2, 1 and 2 ranks; a jump at 10 km (inside 256 elements) and a layer without `interp` stop the driver | 2 of 2 byte-equal; 2 of 2 refusals | `gates.out`, lines "D-1m", "layered" |
 | GD0 | debug device against host, both matrix-free, orders 2 and 5, 1, 2 and 4 ranks; needs relative difference $\le 10^{-12}$ and the log line "device step: yes" | 6 of 6 pass. Largest difference: $U$ $1.9\times10^{-15}$, $\dot U$ $8.6\times10^{-14}$ at order 2 and $6.4\times10^{-13}$ at order 5 | `gates.out`, lines "GD0" |
-| D-2 | the existing tests of the wave operator still pass: no existing source or header is edited (the change adds files and Makefile rules only) | `make test-nitsche-p3`: 32 of 32 pass on 1 rank, 18 of 18 on 2 ranks (16 min 48 s) | `d2.out` |
+| D-2 | (phase W1) the existing tests of the wave operator still pass: W1 edited no existing source or header (it added files and Makefile rules only; phase W2 edits two headers, see the point-source doc, section 4) | `make test-nitsche-p3`: 32 of 32 pass on 1 rank, 18 of 18 on 2 ranks (16 min 48 s) | `d2.out` |
 | Extra 1 | matrix-free against assembled product, order 2, 1 rank, 40 steps (two driver dumps) | relative difference $U$ $4.2\times10^{-14}$, $\dot U$ $1.7\times10^{-13}$ | `extra.out` |
 | Extra 2 | the box at order 5 to the deck's end time (20 s), 1 rank, host: the state stays finite and the motion leaves through the walls | 2 319 steps of 8.63 ms to 20.008 s; $\lVert U\rVert$ falls from 84.9 to 4.97, $\lVert\dot U\rVert$ ends at 3.80; 53 ms per step | `extra.out` |
 | Extra 3 | the run of Extra 2 on the debug device against the host run, at the end (2 319 steps) | relative difference $U$ $2.3\times10^{-14}$, $\dot U$ $2.8\times10^{-12}$ (not a gate; above the $10^{-12}$ of the 40-step gate; see below) | `extra.out` |
@@ -199,16 +202,16 @@ All in the cloud container on 12-04 (host CPU; the "debug" device is MFEM's devi
 
 ## 5. Open points
 
-1. **No GPU run yet.** GD0 used MFEM's debug device on the host. The first run on a real GPU belongs to phase W2 (gate GD1 on Horizon).
+1. **No GPU run yet.** GD0 (and GD1 of phase W2) used MFEM's debug device on the host. A run on a real GPU needs a Horizon clone of this branch and a job, each on Andy's words (point-source doc, open point 1).
 2. **Device against host over a long run:** relative $2.8\times10^{-12}$ in $\dot U$ after 2 319 steps at order 5, absolute about $1\times10^{-11}$ m/s as after 40 steps (Extra 3). The tolerance of a long-run device gate (phase W2, GD1) has to be set from such a measurement, not from the 40-step gate.
 3. **Four copies of $C(p)$** (rupture driver, order benchmark test, `wave_deck.hpp`, the gate helper). Gate D-1 fails if the driver's and the helper's differ; nothing checks them against the other two. One shared header would need an edit of the rupture driver, which this part leaves alone; it fits phase K5 (decision D-11).
 4. **Every rank reads the whole mesh.** For the 6 million tetrahedra of the Manhattan Beach mesh the rupture driver's "rank 0 reads and sends the parts" set-up will be needed; it comes with the first large run (phase W6).
 5. **The 3-D material table** (`sidecar_hdf5`) is refused until phase W6.
-6. **No output besides the log.** Stations, the peak map and snapshots come with phases W2 and W4.
+6. **No output besides the log.** Stations, the peak map and snapshots come with later phases.
 7. **Stable step with damping.** The driver takes the deck's `cfl` as typed, also with `kv_eta` > 0, where the stable fraction is lower (section 4). No deck of this part turns damping on. Before a wave deck does, the limit has to be measured for its order and `kv_eta` (power iteration with the damping term, as phase K2 did without it), so that the driver can refuse an unstable pair.
 
 ## 6. Where it lives
 
-- Driver `drivers/wave_prop_driver.cpp`; headers `wave/wave_deck.hpp`, `wave/wave_initial_field.hpp`; deck `wave/configs/w1_box.toml`.
+- Driver `drivers/wave_prop_driver.cpp`; headers `wave/wave_deck.hpp`, `wave/wave_initial_field.hpp`; deck `wave/configs/w1_box.toml`. The source: point-source doc, section 6.
 - Tests `tests/verification/test_wave_prop.cpp`, `tests/verification/run_wave_prop_gates.sh`; Makefile targets `seas_wave_prop_driver`, `seas_test_wave_prop`, `test-wave-prop`.
 - Plan: wave plan rev7, section 5.4 and phase W1 (`/mnt/project-files/cvmsi-wave-propagation/wave-source-plan-rev7.pdf`). Review package: `/mnt/project-files/cvmsi-wave-propagation/w1-review/`.

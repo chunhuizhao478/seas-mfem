@@ -171,6 +171,7 @@
 #include "dense_block_stiffness.hpp"
 #include "nitsche_sipg_operator.hpp"
 #include "nitsche_device_fault.hpp"
+#include "point_source_load.hpp"
 #include "../common/stage_timers.hpp"
 #include "../common/seas_device.hpp"
 #include "../integrator/dg_absorbing_bc_integrator.hpp"
@@ -599,6 +600,15 @@ public:
       b_const_ = b;
    }
    const Vector &ConstantLoad() const { return b_const_; }
+   /// Point sources of the wave driver (domain/point_source_load.hpp; wave
+   /// plan rev7, section 5.3): their load s_k(t - t0_k) b_k is added to
+   /// F(GetTime()) in every acceleration of Mult and ImplicitSolve.  `src`
+   /// (not owned; must outlive the operator's last step) is built on the
+   /// operator's displacement space; null (the default) removes the term and
+   /// leaves the arithmetic of a run without sources as it was.  Global
+   /// stepping only, as the constant load.
+   void SetPointSources(const PointSourceLoad *src) { psrc_ = src; }
+   const PointSourceLoad *PointSources() const { return psrc_; }
    /// Hook H3: K x through the path a step uses (the matrix-free product,
    /// the dense blocks or the fused K/K_eta sweep, each with zero velocity
    /// under Kelvin-Voigt, or the assembled K), so a load
@@ -1425,6 +1435,7 @@ private:
       }
       F_ -= Kx_;
       if (b_const_.Size() > 0) { F_ += b_const_; }   // hook H3
+      if (psrc_) { psrc_->Add(F_, GetTime()); }       // point sources
       if (d)
       {
          ScopedStageTimer timer(timers_, StageTimers::DynSlipLoad);
@@ -2487,6 +2498,7 @@ private:
    real_t last_solve_time_ = std::numeric_limits<real_t>::quiet_NaN();
    mutable Vector Kx_, F_, Cv_;
    Vector b_const_;            ///< hook H3: the constant load (empty: none)
+   const PointSourceLoad *psrc_ = nullptr;   ///< point sources (null: none)
    mutable Vector zero_v_;     ///< hook H3: zero velocity for StiffnessMult
 
    // Fault (P6)

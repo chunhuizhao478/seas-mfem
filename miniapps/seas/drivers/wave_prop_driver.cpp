@@ -1,7 +1,8 @@
 // Copyright (c) 2010-2025, Lawrence Livermore National Security, LLC.
 //
 // wave_prop_driver.cpp — seas_wave_prop_driver: elastic wave propagation with
-// no fault (wave plan rev7, section 5.4; phase W1: no source yet).
+// no fault (wave plan rev7, section 5.4; phase W1), with point moment-tensor
+// sources (sections 5.2 and 5.3; phase W2).
 //
 // A thin main program.  It reads a wave deck (wave/wave_deck.hpp: a deck of
 // the Nitsche rupture driver without the fault's tables), builds the same
@@ -15,6 +16,8 @@
 //   mat    = BuildNitscheDeckMaterial(deck.cfg)      dynamic/nitsche_deck_fields.hpp
 //   op     = NitscheWaveOperator(mesh, p, mat, bc)   domain/nitsche_wave_operator.hpp
 //   dt     = min(ComputeMaxDt(op.Sample(), mesh, p, cfl C(p)), dt_max)
+//   src    = PointSourceLoad(space, [[source.point]])   domain/point_source_load.hpp
+//   op.SetPointSources(&src)                         (no table: no source, no call)
 //   U, Ud  = 0, or [initial_condition] (wave/wave_initial_field.hpp)
 //   loop   : CentralDifferenceSolver::Step
 //
@@ -50,6 +53,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -311,6 +315,30 @@ int main(int argc, char *argv[])
    op.SetMatrixFreeSharedOptIn(mf_shared_optin != 0);
    op.SetMatrixFree(matrix_free != 0, mf_layout, mf_batch);
 
+   // ------------------------------------------------------------ sources
+   // [[source.point]]: none = no source, and the operator is left as it is
+   const std::vector<PointSourceSpec> source_specs = WaveDeckPointSources(root);
+   std::unique_ptr<PointSourceLoad> sources;
+   if (!source_specs.empty())
+   {
+      sources = std::make_unique<PointSourceLoad>(op.Elasticity().GetFESpace(), source_specs);
+      op.SetPointSources(sources.get());
+      if (g_rank == 0)
+      {
+         for (int k = 0; k < sources->NumSources(); k++)
+         {
+            const PointSourceSpec &s = sources->Source(k);
+            std::cout << std::setprecision(12) << "  point source " << k + 1 << ": x = ("
+                      << s.x[0] << ", " << s.x[1] << ", " << s.x[2] << ") m, M (xx yy zz xy xz yz) = ("
+                      << s.m[0] << ", " << s.m[1] << ", " << s.m[2] << ", " << s.m[3] << ", "
+                      << s.m[4] << ", " << s.m[5] << ") N m, t0 = " << s.t0 << " s, brune f_c = "
+                      << s.fc << " Hz (omega_c dt = " << 2.0 * M_PI * s.fc * dt << "), held by "
+                      << sources->NumCopies(k) << " element(s)\n";
+         }
+      }
+   }
+   else if (g_rank == 0) { std::cout << "  no [[source.point]] table: no source\n"; }
+
    long nsteps = std::lround(std::ceil(tfinal / dt - 1e-9));
    if (max_steps > 0) { nsteps = std::min<long>(nsteps, max_steps); }
    const int n = op.Height();
@@ -367,8 +395,7 @@ int main(int argc, char *argv[])
    }
    else if (g_rank == 0)
    {
-      std::cout << "  initial displacement and velocity: 0 (no [initial_condition]; the source "
-                   "comes with phase W2)\n";
+      std::cout << "  initial displacement and velocity: 0 (no [initial_condition])\n";
    }
    real_t t = 0.0;
    op.SetTime(t);

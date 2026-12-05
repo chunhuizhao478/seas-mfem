@@ -18,6 +18,10 @@
 //      the completed deck, value for value (numbers bit for bit), so the
 //      loader sees exactly what the file says.
 //
+// [[source.point]] (phase W2) is the wave deck's own table, read by
+// WaveDeckPointSources below; like [initial_condition] it is taken out of the
+// copy that goes to the shared loader.
+//
 // The result is the loader's SpatialFrictionConfig (mesh, material, numerics,
 // time, output, boundary lists) and the deck's own toml tree for the keys the
 // driver reads itself.
@@ -27,10 +31,12 @@
 
 #include "mfem.hpp"
 #include "../spatial/code/spatial_friction.hpp"
+#include "../domain/point_source_load.hpp"
 
 #include <toml.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <iomanip>
 #include <sstream>
 #include <string>
@@ -65,7 +71,7 @@ inline const std::vector<std::string> &WaveDeckTables()
    static const std::vector<std::string> t = {
       "meta", "problem", "mesh", "material_constant_fallback", "material",
       "material_profile", "boundary", "numerics", "time", "output",
-      "initial_condition"};
+      "initial_condition", "source"};
    return t;
 }
 
@@ -160,6 +166,7 @@ inline WaveDeck LoadWaveDeck(const std::string &path)
    full.at("boundary")["fault_attr"] = d.placeholder_fault_attr;
    // the wave deck's own table; the shared loader does not know it
    if (full.contains("initial_condition")) { full.as_table().erase("initial_condition"); }
+   if (full.contains("source")) { full.as_table().erase("source"); }
 
    // ---- 3. as text through the loader, checked against the tree
    std::ostringstream text;
@@ -173,6 +180,79 @@ inline WaveDeck LoadWaveDeck(const std::string &path)
    }
    d.cfg = spatial::ParseSpatialFrictionConfigString(text.str());
    return d;
+}
+
+/// The point sources of a wave deck (theory: docs/features/cvmsi-wave/theory/
+/// point-source.md):
+///
+///   [[source.point]]                       one table per source; none = no source
+///   x = [x, y, z]                          mesh frame, m
+///   moment_tensor = [Mxx, Myy, Mzz, Mxy, Mxz, Myz]   mesh frame, N m
+///   t0 = 0.0                               origin time, s (>= 0)
+///   stf = "brune"                          the time function; typed, no default
+///   f_c = 0.72                             corner frequency, Hz (> 0)
+///
+/// Every key is required; an unknown key stops the run.  scripts/wave/
+/// make_source.py writes this table from a magnitude and a mechanism.
+inline std::vector<PointSourceSpec> WaveDeckPointSources(const toml::value &root)
+{
+   std::vector<PointSourceSpec> out;
+   if (!root.contains("source")) { return out; }
+   const toml::value &ts = root.at("source");
+   WaveRefuseUnknownKeys(ts, "[source]", {"point"});
+   MFEM_VERIFY(ts.contains("point") && ts.at("point").is_array()
+               && !ts.at("point").as_array().empty()
+               && ts.at("point").as_array().front().is_table(),
+               "[source] needs one or more [[source.point]] tables (leave [source] out for a "
+               "run without a source)");
+   auto numbers = [](const toml::value &t, const char *key, int n, real_t *v,
+                     const std::string &where)
+   {
+      MFEM_VERIFY(t.contains(key) && t.at(key).is_array()
+                  && static_cast<int>(t.at(key).as_array().size()) == n,
+                  where << " needs " << key << " = [" << n << " numbers]");
+      for (int i = 0; i < n; i++)
+      {
+         const toml::value &x = t.at(key).as_array()[i];
+         MFEM_VERIFY(x.is_floating() || x.is_integer(), where << " " << key << "[" << i
+                     << "] is not a number");
+         v[i] = x.is_floating() ? x.as_floating() : static_cast<real_t>(x.as_integer());
+         MFEM_VERIFY(std::isfinite(v[i]), where << " " << key << "[" << i << "] is not finite");
+      }
+   };
+   int k = 0;
+   for (const toml::value &tp : ts.at("point").as_array())
+   {
+      const std::string where = "[[source.point]] number " + std::to_string(k + 1);
+      WaveRefuseUnknownKeys(tp, where, {"x", "moment_tensor", "t0", "stf", "f_c"});
+      PointSourceSpec s;
+      numbers(tp, "x", 3, s.x, where);
+      numbers(tp, "moment_tensor", 6, s.m, where);
+      MFEM_VERIFY(tp.contains("stf") && tp.at("stf").is_string(), where << " needs stf (the "
+                  "time function; no default; \"brune\" is the one implemented)");
+      MFEM_VERIFY(tp.at("stf").as_string() == "brune", where << ": stf = \""
+                  << std::string(tp.at("stf").as_string()) << "\"; only \"brune\" is implemented");
+      for (const char *key : {"t0", "f_c"})
+      {
+         MFEM_VERIFY(tp.contains(key) && (tp.at(key).is_floating() || tp.at(key).is_integer()),
+                     where << " needs " << key << " (a number; no default)");
+      }
+      auto num = [&](const char *key)
+      {
+         const toml::value &x = tp.at(key);
+         return x.is_floating() ? static_cast<real_t>(x.as_floating())
+                                : static_cast<real_t>(x.as_integer());
+      };
+      s.t0 = num("t0");
+      s.fc = num("f_c");
+      MFEM_VERIFY(std::isfinite(s.t0) && s.t0 >= 0.0, where << ": t0 = " << s.t0
+                  << " s must be >= 0 (the run starts at t = 0 from rest)");
+      MFEM_VERIFY(std::isfinite(s.fc) && s.fc > 0.0, where << ": f_c = " << s.fc
+                  << " Hz must be > 0");
+      out.push_back(s);
+      k++;
+   }
+   return out;
 }
 
 } // namespace seas

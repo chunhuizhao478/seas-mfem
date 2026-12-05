@@ -58,7 +58,8 @@ CYCLE_DYN_HEADERS = domain/nitsche_wave_operator.hpp domain/nitsche_material_sam
                     friction/rate_state_closure.hpp friction/fault_closure.hpp \
                     solver/nitsche_lts_run.hpp solver/nitsche_lts_setup.hpp \
                     dynamic/lts_partition.hpp dynamic/lts_clustering.hpp \
-                    integrator/dg_elasticity_ip_combined_integrator.hpp
+                    integrator/dg_elasticity_ip_combined_integrator.hpp \
+                    domain/point_source_load.hpp dynamic/tet_point_search.hpp
 CYCLE_SHARED_HEADERS = $(SEAS_HEADERS) $(PARALLEL_HEADERS) $(PARALLEL_IO_HEADERS) \
                        spatial/code/spatial_friction.hpp dynamic/heterogeneous_material.hpp \
                        $(CYCLE_DYN_HEADERS)

@@ -118,3 +118,43 @@ The log starts with the order benchmark (K4); D-01 is the plan-level entry it re
 - **Alternatives:** add a deck mode to `seas_test_nitsche_p3` (edits an existing test, against gate D-2's "unchanged").
 - **Decided by:** thread; it changes how a plan gate is built, so it needs Andy's acceptance with the W1 commit request (open).
 - **Code:** the commit of this entry (`tests/verification/test_wave_prop.cpp`). **Doc:** implementation/wave-driver.md 3.4, 4. **Status:** open: Andy's acceptance.
+
+### D-14 · 2026-12-04 · Moment from magnitude with the constant 9.1; a comparison with another code passes the moment itself
+
+- **Decision:** the source tool computes $M_0 = 10^{1.5 M_w + 9.1}$ N m (the IASPEI standard form). It also takes the moment directly (`--m0`, N m), and a catalogue tensor carries its own. For the cross-check with SeisSol (phase W7) the moment is read in N m from that run's source file and passed with `--m0`.
+- **Why:** plan rev7 (2.1) uses 9.1. The paper of Hanks and Kanamori gives 9.05, a factor 1.122 (12 %) in $M_0$; codes use one or the other (found by the independent review of the theory note, `/mnt/project-files/reviews/cvmsi-w2-point-source-theory-review-2026-12-04.md`). Two codes given the same $M_w$ could then differ by 12 % in amplitude for no physical reason.
+- **Alternatives:** 9.05 as default (differs from the plan and from the SeisSol deck's own tool, whose constant is not read yet); a `--mw-constant` switch (one more way to get it wrong).
+- **Decided by:** thread, inside plan rev7; flagged for Andy with the W2 commit request.
+- **Code:** the commit of this entry (`scripts/wave/make_source.py`). **Doc:** theory/point-source.md T1.1; implementation/point-source.md 2.2, 5. **Status:** active.
+
+### D-15 · 2026-12-04 · The point search of the station writer moves to a shared header
+
+- **Decision:** the test "which tetrahedra hold this point" moves, unchanged, from `dynamic/body_station_writer.hpp` to `dynamic/tet_point_search.hpp`; the station writer and the point-source load both call it.
+- **Why:** plan rev7, section 5.2, asks for it, so that a source and a station at the same point are held by the same elements. This is the first edit of a file the rupture driver compiles since W1 (which edited none). Measured: the writer's unit test passes on 1, 2 and 3 ranks (11 of 11 each), and its station files are byte for byte those of a build with the old header (implementation/point-source.md, section 4, Extra 2).
+- **Alternatives:** call the writer's static function from the source load and repeat its bounding-box test there (no edit of the writer, but two copies of the test that could drift apart).
+- **Decided by:** thread, as plan rev7 section 5.2 words it; flagged for Andy with the W2 commit request because it touches rupture code.
+- **Code:** the commit of this entry. **Doc:** implementation/point-source.md 3.6. **Status:** active.
+
+### D-16 · 2026-12-04 · Shape of the source load and of its deck table
+
+- **Decision:** (a) `PointSourceLoad` stores its entries per loaded unknown (unknown, then its list of source and value) and `Add` is one loop over those unknowns, the same loop on the host and on the device; (b) every key of `[[source.point]]` is required, `stf` has no default, and $t_0 \ge 0$; (c) the Brune function is evaluated by its power series for $\omega_c\tau < 1$ and by its formula above.
+- **Why:** (a) plan rev7 words the device form as "a short list of entries added in one forall". With two sources in one element a loop over entries writes one unknown from two iterations, a race on a GPU; a loop over unknowns writes each once, for any number of sources. (b) plan rev7 (deck sketch, "typed, no default"); a source that starts before $t = 0$ would break the start from rest (theory T7.2). (c) the formula forms the small number $w^2/2$ from numbers near 1: its relative error is $7\times10^{-13}$ at $w = 10^{-4}$ and $2\times10^{-8}$ at $w = 10^{-8}$, also in the form with `expm1` that the first draft used (measured by the independent review of the code and repeated here against 50-digit arithmetic). The first steps of a run have $w$ of that size. The series is accurate to about $10^{-15}$ (a few units in the last place) for every $w < 1$ (at most $7.8\times10^{-16}$ over 50 000 values, independent review).
+- **Alternatives:** (a) one loop per source (fine for one source, slow for a rupture of thousands of points); (b) defaults for `t0` and `stf`.
+- **Decided by:** thread (implementation detail inside plan rev7); flagged for Andy with the W2 commit request.
+- **Code:** the commit of this entry (`domain/point_source_load.hpp`, `wave/wave_deck.hpp`). **Doc:** implementation/point-source.md 2.1, 3.2. **Status:** active.
+
+### D-17 · 2026-12-04 · How the W2 gates are built
+
+- **Decision:** (a) gate U4 ("no source: acceleration bit-identical to before") is the W1 gates run through the changed operator, plus a one-off comparison of the 53 state files they write with those written by the binaries of commit 45df6dff, byte for byte; (b) two gates are added to the plan's list: S-1 (driver with two sources against the hand loop, byte for byte) and S-1r (six refusals); (c) GD1 runs on MFEM's debug device, as the plan words it, and compares the state after 40 steps (the plan says "acceleration").
+- **Why:** (a) the gate script has no old binary to compare with, so the "before" side can only be a recorded one-off; the W1 gates in the script still fail if a no-source run changes against the hand loop. (b) U1 to U3 test the load vector but not that the driver reads the deck and wires the load; S-1 does. (c) the state after 40 steps contains 41 accelerations with the source on, and is what the W1 device gate compares.
+- **Alternatives:** (a) keep reference state files in the repository (they depend on compiler and BLAS to the last bit); (c) dump one acceleration vector (a new test-only output path in the operator).
+- **Decided by:** thread; (a) and (c) change how plan gates are built, so they need Andy's acceptance with the W2 commit request (open).
+- **Code:** the commit of this entry (`tests/verification/run_wave_prop_gates.sh`, `tests/verification/test_wave_prop.cpp`). **Doc:** implementation/point-source.md 3.5, 4. **Status:** open: Andy's acceptance.
+
+### D-18 · 2026-12-04 · The source theory lists the triangle forms; the code is tetrahedra only
+
+- **Decision:** theory/point-source.md derives the load for a tetrahedron, states that the wave driver is three-dimensional only (assumption S0), and lists the forms for a triangle (T5.4) without code.
+- **Why:** the rule for theory notes is "triangles and tetrahedra"; the wave driver refuses any mesh that is not three-dimensional tetrahedra, so a 2-D source has nothing to run in. The derivation does not depend on the dimension (found by the independent review of the theory note).
+- **Alternatives:** code and test a 2-D load now (no driver uses it).
+- **Decided by:** thread; flagged for Andy with the W2 commit request.
+- **Code:** none. **Doc:** theory/point-source.md T4, T5.4. **Status:** active.
