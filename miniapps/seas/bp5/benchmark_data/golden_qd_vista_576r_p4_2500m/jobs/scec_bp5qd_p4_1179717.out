@@ -1,0 +1,61 @@
+commit 4dbe973b5d82c1fd149b05ab261cda7d7d612310, binaries built at a9b72e732851378becb5fb5a1c4b0c7e7ec73433
+continuing /scratch/10024/zhaochun/scec_bp5/qd_p4_2500m_1800_1176246 from its checkpoint at QD step 840296
+H-matrix: reading /scratch/10024/zhaochun/scec_bp5/bp5_qd_p4_2500m_h1e-10.bin (15026589696 B)
+host i617-133.vista.tacc.utexas.edu  nodes i617-[133-134,141-142]  ranks 576  output /scratch/10024/zhaochun/scec_bp5/qd_p4_2500m_1800_1176246  wall limit 162000 s
+seas_fd_cycle_driver exit 0 after 74944 s
+--- bp5_qd_p4_2500m_1800yr_switch.txt
+--- bp5_qd_p4_2500m_1800yr_catalog.txt
+# fd_cycle event catalog (start: max V > 0.001 m/s; end: 10 s below it), commit a9b72e732851378becb5fb5a1c4b0c7e7ec73433
+# Columns: event, t_start(s), t_end(s), peak_Vmax(m/s)
+1.000000000000E+00 0.000000000000E+00 4.206419019227E+02 1.004984079676E+00
+2.000000000000E+00 7.508776636261E+09 7.508777129125E+09 1.074136411771E+00
+3.000000000000E+00 1.500839419049E+10 1.500839468312E+10 1.080013720740E+00
+4.000000000000E+00 2.250926712027E+10 2.250926761278E+10 1.079990580363E+00
+5.000000000000E+00 3.001060683220E+10 3.001060732466E+10 1.079986351551E+00
+6.000000000000E+00 3.751202040540E+10 3.751202089789E+10 1.080010047875E+00
+7.000000000000E+00 4.501336454252E+10 4.501336503507E+10 1.080049627071E+00
+8.000000000000E+00 5.251458398783E+10 5.251458448036E+10 1.080099225026E+00
+--- bp5_qd_p4_2500m_1800yr_events.txt
+# fd_cycle events (start: max V > 0.001 m/s; end: 10 s below it; rupture area: DOFs with |V| >= 0.001 m/s), commit a9b72e732851378becb5fb5a1c4b0c7e7ec73433
+# Columns: event, t_start(s), t_end(s), rupture_area(m^2), tau_avg_start(MPa), tau_avg_end(MPa), slip_avg(m)
+1.000000000000E+00 0.000000000000E+00 4.206419019227E+02 1.279518522665E+09 1.768407624739E+01 1.229154610290E+01 4.334577049020E+00
+2.000000000000E+00 7.508776636261E+09 7.508777129125E+09 1.275337735934E+09 1.753096701316E+01 1.229077352698E+01 4.239400852872E+00
+3.000000000000E+00 1.500839419049E+10 1.500839468312E+10 1.275337735934E+09 1.753066267298E+01 1.229241850080E+01 4.237889576060E+00
+4.000000000000E+00 2.250926712027E+10 2.250926761278E+10 1.275337735934E+09 1.752998723758E+01 1.229314068103E+01 4.236947131185E+00
+5.000000000000E+00 3.001060683220E+10 3.001060732466E+10 1.275337735934E+09 1.752959947739E+01 1.229345516565E+01 4.236457969718E+00
+6.000000000000E+00 3.751202040540E+10 3.751202089789E+10 1.275337735934E+09 1.752937718911E+01 1.229359489757E+01 4.236195398716E+00
+7.000000000000E+00 4.501336454252E+10 4.501336503507E+10 1.275337735934E+09 1.752922776941E+01 1.229363634601E+01 4.236040140601E+00
+8.000000000000E+00 5.251458398783E+10 5.251458448036E+10 1.275337735934E+09 1.752911863632E+01 1.229367095691E+01 4.235932437869E+00
+-rw------- 1 zhaochun G-821164 298120740 Dec  3 12:01 /scratch/10024/zhaochun/scec_bp5/qd_p4_2500m_1800_1176246/bp5_qd_p4_2500m_1800yr_fault_snapshots.vtkhdf
+-rw------- 1 zhaochun G-821164 122713400 Dec  3 12:01 /scratch/10024/zhaochun/scec_bp5/qd_p4_2500m_1800_1176246/bp5_qd_p4_2500m_1800yr_surface_snapshots.vtkhdf
+reached tfinal: the chain is finished
+fltst_strk+00dp+00.dat: 61037 rows (0 repeated times dropped) from bp5_qd_p4_2500m_1800yr_fltst_strk+00dp+00.txt
+fltst_strk+00dp+10.dat: 61037 rows (0 repeated times dropped) from bp5_qd_p4_2500m_1800yr_fltst_strk+00dp+10.txt
+fltst_strk+00dp+22.dat: 61037 rows (0 repeated times dropped) from bp5_qd_p4_2500m_1800yr_fltst_strk+00dp+22.txt
+fltst_strk+16dp+00.dat: 61037 rows (0 repeated times dropped) from bp5_qd_p4_2500m_1800yr_fltst_strk+16dp+00.txt
+fltst_strk+16dp+10.dat: 61037 rows (0 repeated times dropped) from bp5_qd_p4_2500m_1800yr_fltst_strk+16dp+10.txt
+fltst_strk+36dp+00.dat: 61037 rows (0 repeated times dropped) from bp5_qd_p4_2500m_1800yr_fltst_strk+36dp+00.txt
+fltst_strk-16dp+00.dat: 61037 rows (0 repeated times dropped) from bp5_qd_p4_2500m_1800yr_fltst_strk-16dp+00.txt
+fltst_strk-16dp+10.dat: 61037 rows (0 repeated times dropped) from bp5_qd_p4_2500m_1800yr_fltst_strk-16dp+10.txt
+fltst_strk-24dp+10.dat: 61037 rows (0 repeated times dropped) from bp5_qd_p4_2500m_1800yr_fltst_strk-24dp+10.txt
+fltst_strk-36dp+00.dat: 61037 rows (0 repeated times dropped) from bp5_qd_p4_2500m_1800yr_fltst_strk-36dp+00.txt
+blkst_strk+00fn+08dp+00.dat: 61037 rows (0 repeated times dropped) from bp5_qd_p4_2500m_1800yr_blkst_strk+00fn+08dp+00.txt
+blkst_strk+00fn+08dp+10.dat: 61037 rows (0 repeated times dropped) from bp5_qd_p4_2500m_1800yr_blkst_strk+00fn+08dp+10.txt
+blkst_strk+00fn+16dp+00.dat: 61037 rows (0 repeated times dropped) from bp5_qd_p4_2500m_1800yr_blkst_strk+00fn+16dp+00.txt
+blkst_strk+00fn+16dp+10.dat: 61037 rows (0 repeated times dropped) from bp5_qd_p4_2500m_1800yr_blkst_strk+00fn+16dp+10.txt
+blkst_strk+00fn+32dp+00.dat: 61037 rows (0 repeated times dropped) from bp5_qd_p4_2500m_1800yr_blkst_strk+00fn+32dp+00.txt
+blkst_strk+00fn+32dp+10.dat: 61037 rows (0 repeated times dropped) from bp5_qd_p4_2500m_1800yr_blkst_strk+00fn+32dp+10.txt
+blkst_strk+00fn+48dp+00.dat: 61037 rows (0 repeated times dropped) from bp5_qd_p4_2500m_1800yr_blkst_strk+00fn+48dp+00.txt
+blkst_strk+16fn+08dp+00.dat: 61037 rows (0 repeated times dropped) from bp5_qd_p4_2500m_1800yr_blkst_strk+16fn+08dp+00.txt
+blkst_strk-16fn+08dp+00.dat: 61037 rows (0 repeated times dropped) from bp5_qd_p4_2500m_1800yr_blkst_strk-16fn+08dp+00.txt
+global.dat: 61037 rows (0 repeated times dropped) from bp5_qd_p4_2500m_1800yr_source.txt
+catalog.dat: 8 events from bp5_qd_p4_2500m_1800yr_events.txt
+slip_2_depth.dat: 4133 rows x 41 points (0 repeated times dropped)
+slip_3_depth.dat: 4133 rows x 41 points (0 repeated times dropped)
+stress_2_depth.dat: 4133 rows x 41 points (0 repeated times dropped)
+stress_3_depth.dat: 4133 rows x 41 points (0 repeated times dropped)
+slip_2_strike.dat: 4133 rows x 77 points (0 repeated times dropped)
+slip_3_strike.dat: 4133 rows x 77 points (0 repeated times dropped)
+stress_2_strike.dat: 4133 rows x 77 points (0 repeated times dropped)
+stress_3_strike.dat: 4133 rows x 77 points (0 repeated times dropped)
+rupture.dat: 5207 positions (of 25620 fault DOF rows) from bp5_qd_p4_2500m_1800yr_rupture_event1.txt

@@ -1,0 +1,26 @@
+
+Lmod is automatically replacing "nvidia/24.7" with "gcc/13.2.0".
+
+
+Due to MODULEPATH changes, the following have been reloaded:
+  1) openmpi/5.0.5
+
+The following have been reloaded with a version change:
+  1) nvpl/24.7 => nvpl/26.9
+
+
+The following have been reloaded with a version change:
+  1) openmpi/5.0.5 => openmpi/5.0.11
+
+
+The following have been reloaded with a version change:
+  1) cmake/4.1.1 => cmake/3.31.5
+
+grep: /work/10024/zhaochun/vista/seas-mfem-scec-benchmarks-bp5qd-runs/build_1173531/test_parity.log: binary file matches
+grep: /work/10024/zhaochun/vista/seas-mfem-scec-benchmarks-bp5qd-runs/build_1173531/test_p3.log: binary file matches
+grep: /work/10024/zhaochun/vista/seas-mfem-scec-benchmarks-bp5qd-runs/build_1173531/test_p2.log: binary file matches
+grep: /work/10024/zhaochun/vista/seas-mfem-scec-benchmarks-bp5qd-runs/build_1173531/test_p4.log: binary file matches
+grep: /work/10024/zhaochun/vista/seas-mfem-scec-benchmarks-bp5qd-runs/build_1173531/test_nitsche_pf.log: binary file matches
+grep: /work/10024/zhaochun/vista/seas-mfem-scec-benchmarks-bp5qd-runs/build_1173531/test_nitsche_hook_spy.log: binary file matches
+grep: /work/10024/zhaochun/vista/seas-mfem-scec-benchmarks-bp5qd-runs/build_1173531/test_bench.log: binary file matches
+grep: /work/10024/zhaochun/vista/seas-mfem-scec-benchmarks-bp5qd-runs/build_1173531/test_absorbing.log: binary file matches

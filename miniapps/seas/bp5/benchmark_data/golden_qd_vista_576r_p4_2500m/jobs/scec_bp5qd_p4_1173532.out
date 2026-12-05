@@ -1,0 +1,4 @@
+commit 39422639af761b25bcdf6cfd8721a62c0c993941, binaries built at 39422639af761b25bcdf6cfd8721a62c0c993941
+first link: a fresh run in /scratch/10024/zhaochun/scec_bp5/qd_p4_2500m_1800_1173532
+H-matrix: /scratch/10024/zhaochun/scec_bp5/bp5_qd_p4_2500m_h1e-10.bin not found; this run builds and writes it
+host i615-004.vista.tacc.utexas.edu  nodes i615-[004,011-013]  ranks 576  output /scratch/10024/zhaochun/scec_bp5/qd_p4_2500m_1800_1173532  wall limit 162000 s

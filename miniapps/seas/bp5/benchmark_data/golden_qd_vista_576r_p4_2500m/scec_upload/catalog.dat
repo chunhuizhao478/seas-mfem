@@ -1,0 +1,26 @@
+# This is the file header:
+# problem=SEAS Benchmark BP5-QD
+# code=seas-mfem (seas_fd_cycle_driver)
+# version=4dbe973b5d82c1fd149b05ab261cda7d7d612310
+# modeler=Chunhui Zhao
+# date=2026/12/03
+# element_size=2500 m
+# polynomial_degree=4
+# Column #1 = Event number
+# Column #2 = Event start time (s)
+# Column #3 = Event end time (s)
+# Column #4 = Rupture area (m^2)
+# Column #5 = Stress avg at start time (MPa)
+# Column #6 = Stress avg at end time (MPa)
+# Column #7 = Avg slip in rupture area (m)
+# The line below lists the names of the data fields
+event_no t_start t_end rup_area avg_stress_start avg_stress_end avg_slip
+# Here are the data
+1   0.0000000000000E+00   4.2064190192270E+02   1.279519E+09   1.768408E+01   1.229155E+01   4.334577E+00
+2   7.5087766362610E+09   7.5087771291250E+09   1.275338E+09   1.753097E+01   1.229077E+01   4.239401E+00
+3   1.5008394190490E+10   1.5008394683120E+10   1.275338E+09   1.753066E+01   1.229242E+01   4.237890E+00
+4   2.2509267120270E+10   2.2509267612780E+10   1.275338E+09   1.752999E+01   1.229314E+01   4.236947E+00
+5   3.0010606832200E+10   3.0010607324660E+10   1.275338E+09   1.752960E+01   1.229346E+01   4.236458E+00
+6   3.7512020405400E+10   3.7512020897890E+10   1.275338E+09   1.752938E+01   1.229359E+01   4.236195E+00
+7   4.5013364542520E+10   4.5013365035070E+10   1.275338E+09   1.752923E+01   1.229364E+01   4.236040E+00
+8   5.2514583987830E+10   5.2514584480360E+10   1.275338E+09   1.752912E+01   1.229367E+01   4.235932E+00
