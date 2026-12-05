@@ -382,7 +382,7 @@
 //               pin_min_margin [the orientation's default], vertex_normals
 //               ["face" | "averaged"; vertex-normal plan rev1: "averaged"
 //               on 2-D meshes, and on 3-D meshes from UCERF 3-D plan rev5
-//               P1.1; without [cycle.lts] and not in a GPU build (D3)],
+//               P1.1; GPU builds read it from UCERF 3-D Q2.1],
 //               vertex_normal_max_turn_deg
 //               [5; > 0]
 //   [pore_pressure] min_sigma_n_pa: the lower bound of sigma_n_eff [0]
@@ -1898,7 +1898,10 @@ inline CycleConfig CycleConfig::Load(const std::string &deck)
             MFEM_VERIFY(d.pin_min_margin > 0.0, "[fault_geometry].pin_min_margin must be > 0");
          }
          // vertex-normal plan rev1 (Chunhui Zhao, 2026-11-01); the QD and
-         // dynamic operators read the vertex normals from phase P3
+         // dynamic operators read the vertex normals from phase P3.  GPU
+         // builds read the key too (UCERF 3-D Q2.1, 2026-12-04; the plan's D3
+         // refused it there): the device kernels take the frame per fault
+         // DOF (DeviceFaultMaps, DynPhase::BuildFrames_); test: test-qd-device-avg
          const std::string vn = Str(g, sec, "vertex_normals", "face");
          MFEM_VERIFY(vn == "face" || vn == "averaged", "[fault_geometry] vertex_normals = \""
                      << vn << "\": \"face\" or \"averaged\"");
@@ -1907,11 +1910,6 @@ inline CycleConfig CycleConfig::Load(const std::string &deck)
                                              d.vertex_normal_max_turn_deg);
          MFEM_VERIFY(d.vertex_normal_max_turn_deg > 0.0,
                      "[fault_geometry].vertex_normal_max_turn_deg must be > 0");
-#if defined(MFEM_USE_CUDA) || defined(MFEM_USE_HIP)
-         MFEM_VERIFY(!d.averaged_vertex_normals, "[fault_geometry] vertex_normals = "
-                     "\"averaged\": not in a GPU build (vertex-normal plan rev1, D3: 2-D CPU "
-                     "only)");
-#endif
       }
       d.sigma_min = s.stress.pore_pressure.min_sigma_n_pa;
       MFEM_VERIFY(c.sigma_n_floor == 0.0 || d.sigma_min == 0.0,

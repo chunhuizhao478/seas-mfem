@@ -119,6 +119,40 @@ test-qd-device: seas_test_qd_pcg seas_fd_cycle_driver
 
 .PHONY: test-qd-device
 
+# Averaged vertex normals on the mfem device (GPU builds read the key from
+# 2026-12): U-Q5's cycle part (3 QD steps, then 30 dynamic steps with the
+# device step and back) on T-bend with [fault_geometry] vertex_normals =
+# "averaged" and vertex_normal_max_turn_deg = 25 (the 20 degree bend is
+# averaged, so the frame varies along the faces at it) and with [stress] kind
+# = "constant_tensor" (the start state takes BuildTensorPrestress's psi0, as
+# the pilot's).  The deck is derived from T-bend_qd_pcg.toml; the run on the
+# device against the host, 1 and 2 ranks.  For the debug device (adaptive
+# steps, bound 1e-13: the arithmetic is the host's); a cuda run needs
+# test_qd_pcg_device.sh's FIXED_DT and PCG_FIXED_TOL, as the Horizon jobs set.
+UQ5A_NPS ?= 1 2
+UQ5A_DECK = $(UQ5_TMP)/T-bend_avg_tensor.toml
+test-qd-device-avg: seas_fd_cycle_driver
+	@mkdir -p $(UQ5_TMP)
+	sed -E -e 's/^(pin_min_margin *=.*)$$/\1\nvertex_normals = "averaged"\nvertex_normal_max_turn_deg = 25.0/' \
+	   -e 's/^kind *= *"fault_local_prestress"/kind = "constant_tensor"/' \
+	   -e '/^tau_strike_pa|^tau_dip_pa|^sigma_n_default/d' \
+	   -e 's/^sigma_n_pa *=.*/sigma_xx_pa = -25.0e6\nsigma_yy_pa = -25.0e6\nsigma_zz_pa = -25.0e6\nsigma_xy_pa = 10.0e6\nsigma_yz_pa = 0.0\nsigma_xz_pa = 0.0/' \
+	   tests/ucerf3d/configs/T-bend_qd_pcg.toml > $(UQ5A_DECK)
+	grep -q '^vertex_normal_max_turn_deg = 25.0$$' $(UQ5A_DECK)
+	grep -q '^kind = "constant_tensor"$$' $(UQ5A_DECK)
+	grep -q '^sigma_xy_pa = 10.0e6$$' $(UQ5A_DECK)
+	@for n in $(UQ5A_NPS); do \
+	   OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MPIRUN="$(MFEM_MPIEXEC)" QD_OPERATORS=matrix \
+	      tests/ucerf3d/test_qd_pcg_device.sh $(UQ5A_DECK) $(UQ5_TMP)/avg_np$$n \
+	      $(UQ5_CYCLE_STEPS) $$n $(UQ5_DEVICE) $(UQ5_TOL) l1_jacobi $(UQ5_HYPRE) || exit 1; \
+	   grep -a -q "vertex normals averaged (turn <= 25 deg)" $(UQ5_TMP)/avg_np$$n/device/run.log \
+	      || { echo "FAILED: no averaged vertex normals in the device run"; exit 1; }; \
+	   grep -a -q "^Device configuration: $(UQ5_DEVICE)" $(UQ5_TMP)/avg_np$$n/device/run.log \
+	      || { echo "FAILED: the device run is not on $(UQ5_DEVICE)"; exit 1; }; \
+	done
+
+.PHONY: test-qd-device-avg
+
 # P1.1 (plan rev5 U-N1, U-N2; Chunhui Zhao, 2026-11-25: "start P1"): the
 # averaged vertex normals on 3-D fault surfaces on 1, 2 and 4 ranks, the
 # VN3-DIGEST lines the same on every rank count, then the refusals.

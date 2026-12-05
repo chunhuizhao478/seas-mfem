@@ -117,3 +117,13 @@ The pilot covers the QD stage solve; D-01 and D-02 are the plan-level entries it
 - **Why:** the per-section file is not written yet, and the timing measures the linear solve, whose matrix does not depend on the friction field. 15.1 km is the value of three neighbouring sections in the middle of saf1 (Carrizo, Big Bend, Mojave N), the most common of the 18 values (their mean and median are 14.1 km); no test separates 15.1 from 14.1 for this purpose.
 - **Decided by:** Andy, with "approve the Q2.1 commit".
 - **Code:** ucerf3d/configs/ucerf3d_pilot_qd_A.toml. **Doc:** implementation/qd-stage-solve.md 4. **Status:** active for Q2.1 only.
+
+### D-15 · 2026-12-04 · GPU builds read `vertex_normals = "averaged"`
+
+- **Decision:** the deck reader no longer refuses `[fault_geometry] vertex_normals = "averaged"` in a CUDA or HIP build. The refusal came from the 2D vertex-normal plan (rev1, D3: 2D, CPU only) and stayed when P1.1 added the 3D normals.
+- **Why:** the pilot deck uses averaged normals and Horizon job 120673 stopped at deck load. The device kernels already take the fault frame per fault DOF, so no kernel changed. Measured on the debug device against the host: T-bend with the 20 degree bend averaged, QD rows identical and 30 dynamic steps within 4.0e-12; the pilot deck on the 6 km mesh, 2 QD steps, all rows identical. Not yet run on a GPU.
+- **Alternatives:** run the Horizon timing with face normals and compare the two normals on the CPU (the card's recommended option); skip Horizon for now.
+- **Limits:** 2D decks with averaged normals are now read by a GPU build too and have not been run on a device. Theory: no T-number is affected.
+- **Found on the way:** two host accesses of device data at start-up with a tensor prestress (the start state written beside a stale device copy, which gave the $t=0$ solve the kernel's $\psi$; a host loop over the state in the driver). Both are general: any device run with a tensor or `amax` prestress had them. No earlier GPU run of this branch used such a deck (T-plane, T-bend and 3D BP5 decks: `fault_local_prestress`, BP5 `scec_fd`). Both fixed in the same commit.
+- **Decided by:** Andy, card "Choose how to run the Q2.1 Horizon timing given the refused deck key", option "Add averaged normals to the GPU first", 12-04 11:33 am PST.
+- **Code:** cycle/cycle_config.hpp, cycle/qd_phase.hpp, drivers/fd_cycle_driver.cpp; test `test-qd-device-avg` in tests/ucerf3d/ucerf3d.mk. **Doc:** implementation/qd-stage-solve.md 4. **Status:** active; GPU run pending.

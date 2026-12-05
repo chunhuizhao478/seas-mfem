@@ -24,6 +24,7 @@
 #   PCG_TOL   pcg_rel_tol [the deck's]
 #   SMOOTHER  pcg_smoother [none: the default, l1 Gauss-Seidel] or
 #             l1_jacobi (the device needs it)
+#   NORMALS   [fault_geometry] vertex_normals [the deck's]: face or averaged
 #   DEVICE    --device value (cuda, debug) [none: host]; HYPRE its --hypre
 #             value [device]
 #   MPIRUN    launcher [mpirun]; MPIRUN_NP its rank-count option [-np];
@@ -40,6 +41,7 @@ MESH=${MESH:-}
 GUESSES=${GUESSES:-last projection}
 PCG_TOL=${PCG_TOL:-}
 SMOOTHER=${SMOOTHER:-}
+NORMALS=${NORMALS:-}
 DEVICE=${DEVICE:-}
 HYPRE=${HYPRE:-device}
 MPIRUN=${MPIRUN:-mpirun}
@@ -49,6 +51,7 @@ DRIVER=./seas_fd_cycle_driver
 [ -n "$WORK" ] || { echo "FAILED: empty WORKDIR"; exit 1; }
 [ -f "$DECK" ] || { echo "FAILED: no $DECK (run from miniapps/seas)"; exit 1; }
 case "$ORDER" in 1|2) ;; *) echo "FAILED: ORDER $ORDER (1 or 2)"; exit 1 ;; esac
+case "$NORMALS" in ""|face|averaged) ;; *) echo "FAILED: NORMALS '$NORMALS' (face or averaged)"; exit 1 ;; esac
 # the smoother as the driver's [QD-SOLVER] line names it (solver/qd_linear_solver.hpp)
 case "$SMOOTHER" in
    "")        SMOOTHER_SAYS="PCG + aux_h1 (1 l1-GS sweep," ;;
@@ -68,6 +71,7 @@ derive () {   # NAME GUESS VECTORS: $WORK/pcg_NAME.toml
    [ -z "$PCG_TOL" ] || sed -i -E "s/^pcg_rel_tol *=.*/pcg_rel_tol = $PCG_TOL/" "$d"
    [ -z "$SMOOTHER" ] || sed -i -E "s/^(pcg_guess = .*)\$/\\1\\npcg_smoother = \"$SMOOTHER\"/" "$d"
    [ -z "$DEVICE" ] || sed -i -E 's/^\[cycle\]$/[cycle]\ndevice_step = true/' "$d"
+   [ -z "$NORMALS" ] || sed -i -E "s/^vertex_normals *=.*/vertex_normals = \"$NORMALS\"/" "$d"
    # every edit took, and the deck is a QD-only PCG deck with stage operators
    grep -q "^order = $ORDER\$" "$d" || ok=0
    grep -q "^pcg_guess = \"$g\"\$" "$d" || ok=0
@@ -80,6 +84,7 @@ derive () {   # NAME GUESS VECTORS: $WORK/pcg_NAME.toml
    [ -z "$PCG_TOL" ] || grep -q "^pcg_rel_tol = $PCG_TOL\$" "$d" || ok=0
    [ -z "$SMOOTHER" ] || grep -q "^pcg_smoother = \"$SMOOTHER\"\$" "$d" || ok=0
    [ -z "$DEVICE" ] || grep -q '^device_step = true$' "$d" || ok=0
+   [ -z "$NORMALS" ] || grep -q "^vertex_normals = \"$NORMALS\"\$" "$d" || ok=0
    [ "$ok" = 1 ] || { echo "FAILED: could not derive pcg_$n.toml from $DECK"; exit 1; }
 }
 
@@ -129,6 +134,14 @@ for n in $GUESSES; do
    grep -a -F "[QD-SOLVER]" "$d/run.log" | grep -a -q -F "$SMOOTHER_SAYS" \
       || { echo "FAILED: S-Q2: pcg_$n: the solver line does not say \"$SMOOTHER_SAYS\""; fail=1; }
    grep -a -q "$says" "$d/run.log" || { echo "FAILED: S-Q2: pcg_$n: the solver line does not say \"$says\""; fail=1; }
+   # the driver prints "vertex normals averaged (...)" only with averaged normals
+   case "$NORMALS" in
+      averaged) grep -a -q "^ *vertex normals averaged" "$d/run.log" \
+                   || { echo "FAILED: S-Q2: pcg_$n: no averaged vertex normals in the log"; fail=1; } ;;
+      face)     ! grep -a -q "^ *vertex normals averaged" "$d/run.log" \
+                   || { echo "FAILED: S-Q2: pcg_$n: averaged vertex normals in the log, face asked"; fail=1; } ;;
+   esac
+   grep -a -h "^ *vertex normals averaged" "$d/run.log" | cut -c1-160 | sed 's/^ */      /' || true
    if [ -n "$DEVICE" ]; then
       grep -a -q "^Device configuration: $DEVICE" "$d/run.log" || { echo "FAILED: S-Q2: pcg_$n did not run on $DEVICE"; fail=1; }
       [ "$HYPRE" != device ] || grep -a -q "^hypre: on the device" "$d/run.log" \

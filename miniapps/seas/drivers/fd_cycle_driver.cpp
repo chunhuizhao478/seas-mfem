@@ -1482,11 +1482,13 @@ int main(int argc, char *argv[])
 
       // psi0 of the kernel against BuildPrestress's (a check value).
       {
-         const Vector &st = qd.State();
+         // host loop: on a device the QD set-up leaves the state there
+         const real_t *st = qd.State().HostRead();
+         const real_t *p0 = pre.psi0.HostRead();
          real_t dmax = 0.0;
          for (int i = 0; i < pre.psi0.Size(); i++)
          {
-            dmax = std::max(dmax, std::abs(st(3 * i + 2) - pre.psi0(i)));
+            dmax = std::max(dmax, std::abs(st[3 * i + 2] - p0[i]));
          }
          dmax = mpi.GlobalMax(dmax);
          const real_t Vmax0 = qd.MaxV();   // collective: every rank calls it

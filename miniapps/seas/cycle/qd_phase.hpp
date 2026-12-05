@@ -446,6 +446,9 @@ public:
       // leaves the slip rate and the traction consistent with it.
       if ((cfg_.prestress.AMax() || tensor) && !cfg_.IsGold())
       {
+         // mfem device: SetInitialCondition can leave a device copy of the
+         // state; write on the host and mark the device copy stale
+         state_.HostReadWrite(); pre.psi0.HostRead();
          for (int i = 0; i < N; i++)
          {
             state_(FaultOp::StatePerNode * i + FaultOp::PsiIndex) = pre.psi0(i);

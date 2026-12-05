@@ -121,7 +121,7 @@ for np in ${RANKS}; do
    [ "${np}" -le "${SLURM_NTASKS}" ] || { echo "ERROR: ${np} ranks in a job of ${SLURM_NTASKS} task(s)"; exit 2; }
    WORK="${OUT}/p${ORDER}_gpu${np}"
    t=$(date +%s)
-   GUESSES="${GUESSES}" SMOOTHER=l1_jacobi DEVICE=cuda HYPRE=device MPIRUN="ibrun -o 0" MPIRUN_NP=-n \
+   GUESSES="${GUESSES}" NORMALS=averaged SMOOTHER=l1_jacobi DEVICE=cuda HYPRE=device MPIRUN="ibrun -o 0" MPIRUN_NP=-n \
       tests/ucerf3d/test_qd_pilot_timing.sh "${WORK}" "${ORDER}" "${np}" "${STEPS}" > "${WORK}.log" 2>&1; rc=$?
    RES=PASS; [ "${rc}" = 0 ] || RES=FAIL
    if [ "${RES}" = PASS ]; then npass=$((npass + 1)); else nfail=$((nfail + 1)); fi

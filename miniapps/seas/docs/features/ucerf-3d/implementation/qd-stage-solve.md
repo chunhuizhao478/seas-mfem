@@ -209,7 +209,7 @@ Mult(b, x):
 
 ### 3.8 `QDPhase::PcgAfterStep_` [both]
 
-[`PcgAfterStep_` · `qd_phase.hpp:2300`](../../../../cycle/qd_phase.hpp#L2300) · called from the post-step callback at [`PcgAfterStep_` · `qd_phase.hpp:2251`](../../../../cycle/qd_phase.hpp#L2251)
+[`PcgAfterStep_` · `qd_phase.hpp:2303`](../../../../cycle/qd_phase.hpp#L2303) · called from the post-step callback at [`PcgAfterStep_` · `qd_phase.hpp:2254`](../../../../cycle/qd_phase.hpp#L2254)
 
 - After each accepted QD step: the `[QD-PCG]` log line, and with `pcg_tol_rule = "step_error"` the tolerance of the next step (T5). Collective.
 - **In:** step number, next step size $\Delta t$; fault slip rate $V$, elastic traction $T$, normal stress $\sigma$ of the last stage; $a_i$, $b_i/D_{c,i}$ per node (stored at set-up, [`pcg_a_` · `qd_phase.hpp:357`](../../../../cycle/qd_phase.hpp#L357)).
@@ -237,15 +237,15 @@ Names against the theory doc: `s_i` here is $\chi_i$ of (T5.4), and `ts_atol` (P
 
 ### 3.9 `QDPhase::PcgRestart_` [both]
 
-[`PcgRestart_` · `qd_phase.hpp:2263`](../../../../cycle/qd_phase.hpp#L2263)
+[`PcgRestart_` · `qd_phase.hpp:2266`](../../../../cycle/qd_phase.hpp#L2266)
 
 - Back to `pcg_rel_tol`; with `guess = true` also `ResetGuess()`. Rebases the log counters.
-- Called with `false` when a new TS starts ([`PcgRestart_` · `qd_phase.hpp:1040`](../../../../cycle/qd_phase.hpp#L1040)) and with `true` from `RestartStage` at a checkpoint ([`PcgRestart_` · `qd_phase.hpp:1275`](../../../../cycle/qd_phase.hpp#L1275)).
+- Called with `false` when a new TS starts ([`PcgRestart_` · `qd_phase.hpp:1043`](../../../../cycle/qd_phase.hpp#L1043)) and with `true` from `RestartStage` at a checkpoint ([`PcgRestart_` · `qd_phase.hpp:1278`](../../../../cycle/qd_phase.hpp#L1278)).
 - Why drop the basis at a checkpoint: the basis is not written to the checkpoint, so a restarted run has none. Dropping it in the run that goes on keeps both runs identical (test U-Q4). Cost: the first step after a checkpoint has no guess (110 iterations against 47 in the next steps, Q1.3 review).
 
 ### 3.10 `QDPhase::StateFromTS_` [both]
 
-[`StateFromTS_` · `qd_phase.hpp:2117`](../../../../cycle/qd_phase.hpp#L2117) · called from the post-step callback right after `PcgAfterStep_` ([`StateFromTS_` · `qd_phase.hpp:2252`](../../../../cycle/qd_phase.hpp#L2252))
+[`StateFromTS_` · `qd_phase.hpp:2120`](../../../../cycle/qd_phase.hpp#L2120) · called from the post-step callback right after `PcgAfterStep_` ([`StateFromTS_` · `qd_phase.hpp:2255`](../../../../cycle/qd_phase.hpp#L2255))
 
 - Copies the accepted slip and state from PETSc's TS solution into the host copy of the state, before the monitor writes station rows, snapshots or checkpoints. It returns at once unless `Device::Allows(DEVICE_MASK)` holds and the device memory type is `DEVICE` or `MANAGED`, so it does nothing on the host and on the debug device.
 - **Why:** during the TS solve PETSc advances the state on the device, while the host copy that the monitor reads stays stale (read from the code). Horizon job 115873 (0f766ea4) wrote the $t = 0$ slip and state in every row, next to correct slip rate and traction. Confirmed by the rerun with this function: Horizon job 116949 (28b6f40e), slip and state match MUMPS in every row (1 GPU: slip within 7.0e-13, state identical; the largest measure of any field, 3.7e-11, is the slip rate).
@@ -271,7 +271,8 @@ copy U's values to h (skip if they share memory)
 | U-Q5 | GPU (hypre on device) against host | Horizon job 113841: 39 pass, 0 fail (cycle gate 1e-10 on 20 fixed steps) | `ucerf-3d/q1-4c-job-113841/README.md` |
 | V-Q5t | time of one stage, T-bend, 1 GPU | 23.2 ms (solve 97.8 %); 4 host ranks 516 ms | job 115315, `ucerf-3d/q1-4d-job-115315/README.md` |
 | S-Q1 | 50 QD steps of 3D BP5 1000 m, PCG against MUMPS | cloud $p=1$, 4 ranks: 6.5e-11 at tol 1e-12 (gate 1e-8). Vista 1187633 (0f766ea4), $p=1$, 576 ranks: PASS, 1.02e-10. Horizon 115873 (0f766ea4): FAIL, slip and state of $t=0$ in every output row. Horizon 116949 (28b6f40e), GPU, `l1_jacobi`: $p=1$ PASS on 1 GPU (3.67e-11; 21.0 iterations, 0.046 s per solve) and 4 GPUs (3.44e-11; 0.078 s); $p=2$ 5-step smoke PASS on 1 GPU (2.54e-12; 94.2 iterations, 0.76 s per solve). Final runs at 0e94e1a1, 50 fixed steps, all PASS: Vista 1190636, 576 ranks: $p=1$ 2.26e-11 (13.5 iterations, 0.113 s per solve), $p=2$ 5.71e-11 (41.0 iterations, 0.602 s); Horizon 117055, $p=2$: 1.17e-10 on 1 GPU (64.3 iterations, 0.529 s) and on 4 GPUs (64.3 iterations, 0.317 s) | Q1.5 review; `ucerf-3d/q1-5-jobs-1187633-115873/README.md`; `ucerf-3d/q1-5-job-116949/README.md`; `ucerf-3d/q1-5-jobs-117055-1190636/README.md` |
-| S-Q2 | 200 adaptive QD steps on the 2 km pilot (504,801 tets, 15.1 M unknowns at $p=2$), last-solution against projection guess; Vista on 1, 2, 4 and 8 nodes (D-13), Horizon on 1 GPU and 1, 2 and 4 nodes | not run yet. Test [`totals` · `test_qd_pilot_timing.sh:91`](../../../../tests/ucerf3d/test_qd_pilot_timing.sh#L91), deck [`cycle.qd` · `ucerf3d_pilot_qd_A.toml:110`](../../../../ucerf3d/configs/ucerf3d_pilot_qd_A.toml#L110), jobs [`PINNING` · `v_ucerf3d_q21.sbatch:121`](../../../../jobs/vista_ucerf3d/v_ucerf3d_q21.sbatch#L121) and [`RANKS` · `h_ucerf3d_q21.sbatch:119`](../../../../jobs/horizon/h_ucerf3d_q21.sbatch#L119) | plan rev5 10.5 |
+| U-Q5a | averaged vertex normals on the device: U-Q5's cycle part on T-bend with the 20 degree bend averaged and a constant-tensor prestress, debug device against host, 1 and 2 ranks (`make -f tests/ucerf3d/ucerf3d.mk test-qd-device-avg`) | cloud: 3 QD steps identical in every row, same PCG solves and iterations; 30 dynamic steps and back within 4.0e-12 (gate 1e-9). Without the start-state fix of D-15 the $t=0$ row differs (max $V$ 1.05e-46 against 1e-3 m/s) and the test fails. Not yet run on a GPU | D-15 |
+| S-Q2 | 200 adaptive QD steps on the 2 km pilot (504,801 tets, 15.1 M unknowns at $p=2$), last-solution against projection guess; Vista on 1, 2, 4 and 8 nodes (D-13), Horizon on 1 GPU and 1, 2 and 4 nodes | 200-step runs not finished yet. 5-step smokes at 2b06cef6, $p=2$, both PASS: Vista 1193574, 1 node: last 93.0 iterations and 22.7 s per solve, projection 42.7 and 10.7 s; Vista 1193575, 8 nodes: last 97.8 and 4.36 s, projection 44.7 and 2.14 s. The 1-node job peaked at 116.3 GiB of the 118.8 GiB node limit. Horizon 120673 stopped at deck load (GPU build refused averaged vertex normals; lifted, D-15). Test [`totals` · `test_qd_pilot_timing.sh:96`](../../../../tests/ucerf3d/test_qd_pilot_timing.sh#L96), deck [`cycle.qd` · `ucerf3d_pilot_qd_A.toml:110`](../../../../ucerf3d/configs/ucerf3d_pilot_qd_A.toml#L110), jobs [`PINNING` · `v_ucerf3d_q21.sbatch:121`](../../../../jobs/vista_ucerf3d/v_ucerf3d_q21.sbatch#L121) and [`RANKS` · `h_ucerf3d_q21.sbatch:119`](../../../../jobs/horizon/h_ucerf3d_q21.sbatch#L119) | plan rev5 10.5 |
 
 The S-Q1 fixed step is set from the adaptive run since 28b6f40e: `FIXED_DT=auto` takes `FIXED_DT_FACTOR` (0.5) times the smallest step the adaptive MUMPS run took ([`FIXED_DT` · `test_qd_pcg_bp5.sh:190`](../../../../tests/ucerf3d/test_qd_pcg_bp5.sh#L190)). Measured in job 116949: at $p=2$ the adaptive run rejects 0.01 s and takes 2.623e-3 s first, so the old fixed 0.01 s was about 4 times too large; with 1.31e-3 s both $p=2$ MUMPS references finish. At $p=1$ the rule gives 2.81e-3 s.
 
