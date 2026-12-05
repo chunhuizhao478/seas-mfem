@@ -3,7 +3,7 @@ title: "Wave driver without a fault: implementation"
 feature: cvmsi-wave
 kind: implementation
 branch: scec-wave-propagation
-doc_revision: 2
+doc_revision: 3
 updated: 2026-12-04
 ---
 
@@ -202,7 +202,7 @@ All in the cloud container on 12-04 (host CPU; the "debug" device is MFEM's devi
 
 ## 5. Open points
 
-1. **No GPU run yet.** GD0 (and GD1 of phase W2) used MFEM's debug device on the host. A run on a real GPU needs a Horizon clone of this branch and a job, each on Andy's words (point-source doc, open point 1).
+1. **No GPU run yet.** GD0 (and GD1 of phase W2) used MFEM's debug device on the host. A run on a real GPU needs a Horizon clone of this branch and a job, each on Andy's words (point-source doc, open point 1). The job is written: `jobs/horizon/h_w2_build.sbatch` (build only by default; with `RUN_GPU=1` the GPU run [`gpu_pair` · `h_w2_build.sbatch:133`](../../../../jobs/horizon/h_w2_build.sbatch#L133), gate GD0c); not run yet.
 2. **Device against host over a long run:** relative $2.8\times10^{-12}$ in $\dot U$ after 2 319 steps at order 5, absolute about $1\times10^{-11}$ m/s as after 40 steps (Extra 3). The tolerance of a long-run device gate (phase W2, GD1) has to be set from such a measurement, not from the 40-step gate.
 3. **Four copies of $C(p)$** (rupture driver, order benchmark test, `wave_deck.hpp`, the gate helper). Gate D-1 fails if the driver's and the helper's differ; nothing checks them against the other two. One shared header would need an edit of the rupture driver, which this part leaves alone; it fits phase K5 (decision D-11).
 4. **Every rank reads the whole mesh.** For the 6 million tetrahedra of the Manhattan Beach mesh the rupture driver's "rank 0 reads and sends the parts" set-up will be needed; it comes with the first large run (phase W6).

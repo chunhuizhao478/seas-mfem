@@ -3,7 +3,7 @@ title: "Point source for the wave driver: implementation"
 feature: cvmsi-wave
 kind: implementation
 branch: scec-wave-propagation
-doc_revision: 1
+doc_revision: 2
 updated: 2026-12-04
 ---
 
@@ -198,7 +198,7 @@ Cloud container, CPU build, box of 768 tetrahedra (`seas_test_wave_prop --write-
 
 ## 5. Open points
 
-1. **No run on a real GPU.** GD1 is worded in the plan for the debug device and was run there. A run on Horizon needs a clone of this branch there and a job, each on Andy's typed words. **Nor a CUDA compile.** The loop of `Add` is device code, and through the operator's header it is compiled into every GPU build of the rupture drivers as well. It has the form of the existing device loops of the matrix-free operator (`forall_switch` over raw pointers of device-enabled arrays), but the cloud container has no CUDA compiler, and cluster builds run only from a pushed commit. The first GPU build after this commit should therefore be a build-only check, before any GPU run of any driver from this branch (found by the independent review).
+1. **No run on a real GPU.** GD1 is worded in the plan for the debug device and was run there. A run on Horizon needs a clone of this branch there and a job, each on Andy's typed words. **Nor a CUDA compile.** The loop of `Add` is device code, and through the operator's header it is compiled into every GPU build of the rupture drivers as well. It has the form of the existing device loops of the matrix-free operator (`forall_switch` over raw pointers of device-enabled arrays), but the cloud container has no CUDA compiler, and cluster builds run only from a pushed commit. The first GPU build after this commit should therefore be a build-only check, before any GPU run of any driver from this branch (found by the independent review). The job for it is `jobs/horizon/h_w2_build.sbatch`. As submitted without options it is that build-only check: the CUDA build of the wave driver, its test program and the rupture driver, and nothing is run. With `RUN_GPU=1` it goes on to the first GPU run ([`gpu_pair` · `h_w2_build.sbatch:133`](../../../../jobs/horizon/h_w2_build.sbatch#L133)): the decks of GD0 and GD1 (40 steps, $p = 2$ and $5$, 1 and 4 ranks) with `--device cuda` against `--device cpu` at the bound of those gates, $10^{-12}$ (gates GD0c, GD1c), and the job fails when a difference is above it. That run part was tried in the cloud with the debug device in place of cuda and a stand-in for the launcher: 8 of 8 comparisons pass, largest difference $6.4\times10^{-13}$ (no source, $p = 5$), a factor 1.6 below the bound. A real GPU rounds differently, so whether it stays below $10^{-12}$ at $p = 5$ is not known; a failure there is reported with its numbers and its cause measured before the bound is touched. Neither form has run on Horizon at the commit that adds the job.
 2. **No analytic check of the waves yet** (section 4). It comes with the plan's verification gate, with stations.
 3. **The moment constant.** The tool uses 9.1 (theory T1.1). For the comparison with SeisSol (phase W7) the moment is taken in N m from that run's source file with `--m0`, so that both codes have the same $M_0$ whatever constant the other tool used (decision D-14).
 4. **A source on the outer boundary or on a material jump** is accepted and averaged over the elements that exist there (theory, assumption S7). The driver does not refuse it; sources of the planned runs are far from both.
