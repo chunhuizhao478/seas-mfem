@@ -13,7 +13,7 @@ safs/project_7.0_alternative/experimental_mesh_refinement/make_symmetric_unstruc
 which builds the TPV102 geometry in the script; this one takes the half mesh of any .geo
 (tpv104/mesh/tpv104_half.geo, tpv205/mesh/tpv2053d_half.geo) and keeps its physical groups.
 
-    python3 scripts/mirror_mesh.py half.msh full.msh [--plane-attr 99]
+    python3 scripts/mirror_mesh.py half.msh full.msh [--plane-attr 99] [--keep-plane-attr 7:5]
 
 Input: gmsh msh 2.2 ASCII (`gmsh -3 ... -format msh22`) of the Y >= 0 half, with physical
 groups: tets (type 4), boundary triangles (type 2); the fault triangles and the rest of the
@@ -22,6 +22,10 @@ Output: msh 2.2 with each node off the plane duplicated at -Y, each tet and each
 triangle off the plane duplicated (reflected, re-oriented to positive volume / the same
 outward sense), the fault triangles kept once (they are interior faces now) and the
 --plane-attr triangles dropped (welded interior faces).  Physical names are copied.
+--keep-plane-attr SRC:DST (2026-12-06, BP5): Y = 0 triangles tagged SRC are kept once as
+interior faces tagged DST instead (BP5's creeping plane outside the fault is an interior face
+set with an imposed jump, attribute 5 in Tandem's mesh); they get the same two-sided check as
+the fault triangles and are not counted as fault triangles.
 Elements of other types (points, lines) are dropped.  Checks: plane nodes |Y| <= tol (then
 set to exactly 0), positive tet volumes, and that every fault triangle has a tet on each side.
 """
@@ -73,10 +77,17 @@ def main():
     p.add_argument("--fault-attr", type=int, default=None,
                    help="physical tag of the fault triangles (default: every Y = 0 triangle "
                         "not tagged --plane-attr)")
+    p.add_argument("--keep-plane-attr", default=None, metavar="SRC:DST",
+                   help="keep Y = 0 triangles tagged SRC once, as interior faces tagged DST")
     p.add_argument("--tol", type=float, default=1e-6,
                    help="nodes with |Y| <= tol x (mesh extent) are plane nodes (default 1e-6)")
     a = p.parse_args()
 
+    keep_src = keep_dst = None
+    if a.keep_plane_attr is not None:
+        keep_src, keep_dst = map(int, a.keep_plane_attr.split(":"))
+        if keep_src == a.plane_attr:
+            sys.exit("mirror_mesh: --keep-plane-attr SRC equals --plane-attr")
     names, X, elems = read_msh22(a.half)
     ext = max(max(abs(c) for c in x) for x in X.values())
     tol = a.tol * ext
@@ -96,14 +107,20 @@ def main():
             nid += 1
 
     tris, tets = [], []
-    n_plane = n_fault = n_flip = 0
+    n_plane = n_fault = n_flip = n_kept = 0
     fault_keys = []
+    kept_keys = []
     for typ, phys, geom, vs in elems:
         if typ == 2:
             on_plane = all(mirror[v] == v for v in vs)
             if on_plane:
                 if phys == a.plane_attr:
                     n_plane += 1
+                    continue
+                if keep_src is not None and phys == keep_src:
+                    tris.append((keep_dst, geom, vs))
+                    kept_keys.append(tuple(sorted(vs)))
+                    n_kept += 1
                     continue
                 if a.fault_attr is not None and phys != a.fault_attr:
                     sys.exit(f"mirror_mesh: triangle {vs} on Y = 0 has tag {phys}, neither "
@@ -126,7 +143,7 @@ def main():
             tets.append((phys, geom, mv))
 
     # every fault triangle must be a face of exactly one tet on each side
-    want = set(fault_keys)
+    want = set(fault_keys) | set(kept_keys)
     sides = {k: 0 for k in want}
     for _, _, t in tets:
         a0, b, c, d = t
@@ -136,7 +153,7 @@ def main():
                 sides[k] += 1
     bad = [k for k, n in sides.items() if n != 2]
     if bad:
-        sys.exit(f"mirror_mesh: {len(bad)} fault triangles do not have one tet on each side "
+        sys.exit(f"mirror_mesh: {len(bad)} fault / kept plane triangles do not have one tet on each side "
                  f"(first {bad[0]})")
 
     with open(a.out, "w") as f:
@@ -155,11 +172,13 @@ def main():
                 f.write("%d %d 2 %d %d %s\n" % (k, typ, phys, geom, " ".join(map(str, vs))))
                 k += 1
         f.write("$EndElements\n")
-    n_bdr = len(tris) - n_fault
+    n_bdr = len(tris) - n_fault - n_kept
     print(f"mirror_mesh: {a.half} -> {a.out}: nodes {len(X)}, tets {len(tets)}, "
           f"fault triangles {n_fault} (each with a tet on both sides), other boundary "
           f"triangles {n_bdr}, dropped {n_plane} plane triangles (tag {a.plane_attr}), "
-          f"re-oriented {n_flip} input tets")
+          f"re-oriented {n_flip} input tets"
+          + (f", kept {n_kept} plane triangles (tag {keep_src} -> {keep_dst}, each with a tet "
+             f"on both sides)" if keep_src is not None else ""))
 
 
 if __name__ == "__main__":

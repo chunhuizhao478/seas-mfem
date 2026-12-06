@@ -46,3 +46,10 @@ One entry per decision, newest at the bottom, never edited after the fact: a cha
 - **Why open:** Andy, 12-01 9:48 am: "this needs careful thinking before proceed". Literature search (12-01) found no published treatment of this junction for faults.
 - **Decided by:** open, Andy.
 - **Code:** none. **Doc:** theory T5; implementation 5. **Status:** open: target value, then whether and how to change the operator shared with Tandem.
+
+### D-06 · 2026-12-06 · Mirror mesh instead of half-domain code
+
+- **Decision:** test BP5-FD on a mesh mirror-symmetric about the fault (Tandem's geometry on $y\ge0$, reflected) with the code as it is; the half-domain solver code of plan rev1 is not built.
+- **Why:** on a mirror mesh the discrete solution of BP5 is exactly antisymmetric, the same as the half-domain model (plan rev1, Result 3); the half-domain code would only halve the cost. The corner (fault-trace) treatment works on the full mesh as well and stays a separate part (D-05).
+- **Decided by:** Andy, "but why we don't test BP5-FD on mirror mesh? is that the same?" and "then we don't need this half geometry construction" (12-06 9:36-9:37 am).
+- **Code:** this commit. **Doc:** implementation/mirror-mesh.md. **Status:** active.
