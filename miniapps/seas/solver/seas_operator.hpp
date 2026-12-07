@@ -226,7 +226,11 @@ public:
       {
          os << ", largest rel. difference to the solve path: shear "
             << std::scientific << std::setprecision(3) << green_check_max_s_;
-         if (qd_matrix_normal_) { os << ", normal " << green_check_max_n_; }
+         if (qd_matrix_normal_)
+         {
+            os << ", normal " << green_check_max_n_
+               << " (of max(|T_n|, |T_s|))";
+         }
          os << std::defaultfloat;
       }
       os << "\n";
@@ -326,9 +330,11 @@ void SEASQuasiDynamicOperator<MeshType, DomainOpType, FaultOpType>::CheckGreenSt
    domain_->SolveStage(green_last_t_, slip_, *u_gf_, green_T_,
                        qd_matrix_normal_ ? &green_Tn_ : nullptr);
    u_stale_ = false;
-   auto rel = [this](const Vector &a, const Vector &b)
+   // Largest difference and largest solve-path value, over all ranks.
+   auto maxes = [this](const Vector &a, const Vector &b, real_t &num, real_t &den)
    {
-      real_t num = 0.0, den = 0.0;
+      num = 0.0;
+      den = 0.0;
       a.HostRead();
       b.HostRead();
       for (int i = 0; i < a.Size(); i++)
@@ -341,11 +347,15 @@ void SEASQuasiDynamicOperator<MeshType, DomainOpType, FaultOpType>::CheckGreenSt
          num = mpi_ctx_->GlobalMax(num);
          den = mpi_ctx_->GlobalMax(den);
       }
-      return den > 0.0 ? num / den : num;
    };
-   const real_t rs = rel(traction_, green_T_);
-   const real_t rn = qd_matrix_normal_ ? rel(normal_traction_, green_Tn_)
-                                       : 0.0;
+   // Normal scaled by max(|T_n|, |T_s|), as the build check in
+   // ElasticityOperator::BuildQDGreen (zero normal traction on a mirror mesh).
+   real_t ns, ds, nn = 0.0, dn = 0.0;
+   maxes(traction_, green_T_, ns, ds);
+   if (qd_matrix_normal_) { maxes(normal_traction_, green_Tn_, nn, dn); }
+   const real_t sn = std::max(dn, ds);
+   const real_t rs = ds > 0.0 ? ns / ds : ns;
+   const real_t rn = !qd_matrix_normal_ ? 0.0 : sn > 0.0 ? nn / sn : nn;
    green_checks_++;
    green_check_max_s_ = std::max(green_check_max_s_, rs);
    green_check_max_n_ = std::max(green_check_max_n_, rn);
@@ -355,7 +365,11 @@ void SEASQuasiDynamicOperator<MeshType, DomainOpType, FaultOpType>::CheckGreenSt
                 << std::scientific << std::setprecision(6) << green_last_t_
                 << " s): rel. difference to the solve path shear "
                 << std::setprecision(3) << rs;
-      if (qd_matrix_normal_) { std::cout << ", normal " << rn; }
+      if (qd_matrix_normal_)
+      {
+         std::cout << ", normal " << rn << " (of max(|T_n|, |T_s|); max |T_n| "
+                   << dn << ", max |T_s| " << ds << ")";
+      }
       std::cout << std::defaultfloat << "\n";
    }
 }

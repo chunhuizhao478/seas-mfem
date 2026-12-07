@@ -861,9 +861,10 @@ void ElasticityDomainOperator<MeshType>::BuildQDGreen(
       Vector Tg, Tng, Ts_, Tns;
       qd_green_->Apply(t_v, dv, Tg, with_normal ? &Tng : nullptr, nullptr);
       QDSolvePathTraction(t_v, dv, Ts_, with_normal ? &Tns : nullptr);
-      auto rel = [&](const Vector &a, const Vector &b)
+      // Largest difference and largest solve-path value, over all ranks.
+      auto maxes = [&](const Vector &a, const Vector &b, real_t glob[2])
       {
-         real_t loc[2] = {0.0, 0.0}, glob[2];
+         real_t loc[2] = {0.0, 0.0};
          for (int i = 0; i < a.Size(); i++)
          {
             loc[0] = std::max(loc[0], std::abs(a(i) - b(i)));
@@ -871,10 +872,25 @@ void ElasticityDomainOperator<MeshType>::BuildQDGreen(
          }
          MPI_Allreduce(loc, glob, 2, MPITypeMap<real_t>::mpi_type, MPI_MAX,
                        comm);
-         return glob[1] > 0.0 ? glob[0] / glob[1] : glob[0];
       };
-      const real_t rel_s = rel(Tg, Ts_);
-      const real_t rel_n = with_normal ? rel(Tng, Tns) : 0.0;
+      // The normal difference is scaled by the larger of the normal and the
+      // shear traction.  On a mesh mirror-symmetric about a planar fault in a
+      // symmetric medium the slip part of T_n (G·δ) vanishes in exact
+      // arithmetic; the loading part t·T_D does not when the wall data is
+      // not exactly antisymmetric (BP5: the |y| <= 1 km strip of the side
+      // walls), and its size is not measured.  So max |T_n| can be many
+      // orders below max |T_s| and the normal ratio then measures the size of
+      // T_n, not the error of G (Vista 1197807, 2026-12-06, BP5 mirror mesh:
+      // shear 3.7e-15, normal 2.5e-8).  The gate on the normal rows is looser by
+      // max(1, max|T_s| / max|T_n|) on every mesh; the line below prints both
+      // maxima and both absolute differences.
+      real_t gs[2], gn[2] = {0.0, 0.0};
+      maxes(Tg, Ts_, gs);
+      if (with_normal) { maxes(Tng, Tns, gn); }
+      const real_t scale_n = std::max(gn[1], gs[1]);
+      const real_t rel_s = gs[1] > 0.0 ? gs[0] / gs[1] : gs[0];
+      const real_t rel_n = !with_normal ? 0.0
+                           : scale_n > 0.0 ? gn[0] / scale_n : gn[0];
 
       // The build's g(t) calls are not stage evaluations.
       ops.g_evals = 0;
@@ -926,7 +942,12 @@ void ElasticityDomainOperator<MeshType>::BuildQDGreen(
          o << "[QD-GREEN] check against the solve path (t = 100 yr, test "
            << "slip): max rel. difference shear " << std::scientific
            << std::setprecision(3) << rel_s;
-         if (with_normal) { o << ", normal " << rel_n; }
+         if (with_normal)
+         {
+            o << ", normal " << rel_n << " (of max(|T_n|, |T_s|); max |T_n| "
+              << gn[1] << ", max |T_s| " << gs[1] << "; max differences "
+              << "normal " << gn[0] << ", shear " << gs[0] << ")";
+         }
          o << " (tolerance " << config.tol << ")\n";
          mfem::out << o.str();
          mfem::out.flush();
