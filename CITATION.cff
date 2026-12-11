@@ -1,66 +1,100 @@
 cff-version: 1.2.0
-message: "If you use MFEM, please cite it as follows."
+title: SEAS-MFEM
+type: software
+message: >-
+  If you use SEAS-MFEM or its results, please cite it as below.
+  Unreleased features are not in this repository; for collaboration
+  or early access, please contact the author.
+abstract: >-
+  SEAS-MFEM is a parallel discontinuous Galerkin code, built on MFEM,
+  for sequences of earthquakes and aseismic slip (quasi-dynamic and
+  fully dynamic earthquake cycles) and for dynamic earthquake rupture
+  with rate-and-state and slip-weakening friction. It runs on CPUs
+  (MPI) and NVIDIA GPUs (CUDA) and is verified against the SCEC SEAS
+  and SCEC/USGS dynamic rupture benchmarks.
 authors:
-- family-names: "MFEM Team"
-title: "MFEM: Modular Finite Element Methods [Software]"
-doi: 10.11578/dc.20171025.1248
-url: "https://mfem.org"
-preferred-citation:
-  type: article
+  - family-names: Zhao
+    given-names: Chunhui
+    orcid: 'https://orcid.org/0009-0005-3615-7098'
+    affiliation: Statewide California Earthquake Center (SCEC)
+    email: zhaochun@usc.edu
+repository-code: 'https://github.com/chunhuizhao478/seas-mfem'
+license: BSD-3-Clause
+keywords:
+  - earthquake cycles
+  - SEAS
+  - dynamic rupture
+  - rate-and-state friction
+  - discontinuous Galerkin
+  - MFEM
+  - SCEC
+identifiers:
+  - type: doi
+    value: 10.5281/zenodo.25076243
+    description: Gold simulation outputs and meshes of the SCEC benchmarks
+# SEAS-MFEM is built on MFEM; please also cite MFEM (from MFEM's own CITATION.cff).
+references:
+- type: article
   authors:
-  - family-names: "Anderson"
-    given-names: "Robert"
-    orcid: "https://orcid.org/0000-0002-3508-9944"
-  - family-names: "Andrej"
-    given-names: "Julian"
-    orcid: "https://orcid.org/0000-0001-7661-4840"
-  - family-names: "Barker"
-    given-names: "Andrew"
-    orcid: "https://orcid.org/0000-0003-3572-911X"
-  - family-names: "Bramwell"
-    given-names: "Jamie"
-  - family-names: "Camier"
-    given-names: "Jean-Sylvain"
-    orcid: "https://orcid.org/0000-0003-2421-1999"
-  - family-names: "Cerveny"
-    given-names: "Jakub"
-    orcid: "https://orcid.org/0000-0003-4231-2531"
-  - family-names: "Dobrev"
-    given-names: "Veselin"
-    orcid: "https://orcid.org/0000-0003-1793-5622"
-  - family-names: "Dudouit"
-    given-names: "Yohann"
-    orcid: "https://orcid.org/0000-0001-5831-561X"
-  - family-names: "Fisher"
-    given-names: "Aaron"
-  - family-names: "Kolev"
-    given-names: "Tzanio"
-    orcid: "https://orcid.org/0000-0002-2810-3090"
-  - family-names: "Pazner"
-    given-names: "Will"
-    orcid: "https://orcid.org/0000-0003-4885-2934"
-  - family-names: "Stowell"
-    given-names: "Mark"
-    orcid: "https://orcid.org/0000-0002-5389-7435"
-  - family-names: "Tomov"
-    given-names: "Vladimir"
-    orcid: "https://orcid.org/0000-0002-1846-6816"
-  - family-names: "Akkerman"
-    given-names: "Ido"
-    orcid: "https://orcid.org/0000-0002-5937-0300"
-  - family-names: "Dahm"
-    given-names: "Johann"
-    orcid: "https://orcid.org/0000-0001-9657-3564"
-  - family-names: "Medina"
-    given-names: "David"
-  - family-names: "Zampini"
-    given-names: "Stefano"
-    orcid: "https://orcid.org/0000-0002-0435-0433"
-  doi: "10.1016/j.camwa.2020.06.009"
-  journal: "Computers \\& Mathematics with Applications"
+  - family-names: Anderson
+    given-names: Robert
+    orcid: https://orcid.org/0000-0002-3508-9944
+  - family-names: Andrej
+    given-names: Julian
+    orcid: https://orcid.org/0000-0001-7661-4840
+  - family-names: Barker
+    given-names: Andrew
+    orcid: https://orcid.org/0000-0003-3572-911X
+  - family-names: Bramwell
+    given-names: Jamie
+  - family-names: Camier
+    given-names: Jean-Sylvain
+    orcid: https://orcid.org/0000-0003-2421-1999
+  - family-names: Cerveny
+    given-names: Jakub
+    orcid: https://orcid.org/0000-0003-4231-2531
+  - family-names: Dobrev
+    given-names: Veselin
+    orcid: https://orcid.org/0000-0003-1793-5622
+  - family-names: Dudouit
+    given-names: Yohann
+    orcid: https://orcid.org/0000-0001-5831-561X
+  - family-names: Fisher
+    given-names: Aaron
+  - family-names: Kolev
+    given-names: Tzanio
+    orcid: https://orcid.org/0000-0002-2810-3090
+  - family-names: Pazner
+    given-names: Will
+    orcid: https://orcid.org/0000-0003-4885-2934
+  - family-names: Stowell
+    given-names: Mark
+    orcid: https://orcid.org/0000-0002-5389-7435
+  - family-names: Tomov
+    given-names: Vladimir
+    orcid: https://orcid.org/0000-0002-1846-6816
+  - family-names: Akkerman
+    given-names: Ido
+    orcid: https://orcid.org/0000-0002-5937-0300
+  - family-names: Dahm
+    given-names: Johann
+    orcid: https://orcid.org/0000-0001-9657-3564
+  - family-names: Medina
+    given-names: David
+  - family-names: Zampini
+    given-names: Stefano
+    orcid: https://orcid.org/0000-0002-0435-0433
+  doi: 10.1016/j.camwa.2020.06.009
+  journal: Computers \& Mathematics with Applications
   month: 1
-  start: 42 # First page number
-  end: 74 # Last page number
-  title: "MFEM: A Modular Finite Element Methods Library"
+  start: 42
+  end: 74
+  title: 'MFEM: A Modular Finite Element Methods Library'
   volume: 81
   year: 2021
+- type: software
+  title: 'MFEM: Modular Finite Element Methods [Software]'
+  authors:
+  - family-names: MFEM Team
+  doi: 10.11578/dc.20171025.1248
+  url: https://mfem.org
