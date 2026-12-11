@@ -1,0 +1,29 @@
+{
+  "record_id": 25076243,
+  "doi": "10.5281/zenodo.25076243",
+  "concept_doi": "10.5281/zenodo.25076242",
+  "source_commit": "6893f5365d9c148c41b2b526465cf5f8bc852ea6",
+  "zips": [
+    {
+      "name": "seas-gold-tpv31"
+    },
+    {
+      "name": "seas-gold-tpv205"
+    },
+    {
+      "name": "seas-gold-tpv102-tpv104"
+    },
+    {
+      "name": "seas-gold-tpv22-tpv26-tpv27"
+    },
+    {
+      "name": "seas-gold-tpv6-tpv7-tpv12-tpv15"
+    },
+    {
+      "name": "seas-gold-bp5"
+    },
+    {
+      "name": "seas-meshes"
+    }
+  ]
+}

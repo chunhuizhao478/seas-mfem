@@ -52,3 +52,7 @@ D = this folder; rerunning it on these results/ reproduces compare.txt):
         --peak-min-stations 14 --json compare_summary.json > compare.txt
 
 - Requested by Chunhui Zhao (TPV205/TPV104 benchmarks, 2026-10-16).
+
+## Raw data of other runs used above
+
+The commands above read raw outputs of `mixedflux_p1_rk45_jobidcombined_7762879_7763019_git04674fc`. Those files are not in git (Zenodo record [10.5281/zenodo.25076243](https://doi.org/10.5281/zenodo.25076243)). Restore them first with `python3 miniapps/seas/large_data/fetch_large_data.py seas-gold-tpv205`.

@@ -12,3 +12,7 @@
 - vs DRDG3D (median of 9 stations): arrival 47530, final slip 0.000252475, peak h-slip-rate -0.141 s;
   noise RMS sigma_n / tau_h / tau_v -0.12 %:-31.8 %:0.051 / 0.040 / 0.047 (DRDG3D 0.016 / 0.035 / 0.050) MPa.
 - Requested by Chunhui Zhao (damping-tests thread, 2026-10-16).
+
+## Raw data on Zenodo
+
+The 9 large raw output files of this run (each 1 MB or more) are not in git. They are in zip `seas-gold-tpv102-tpv104` of Zenodo record [10.5281/zenodo.25076243](https://doi.org/10.5281/zenodo.25076243), byte for byte as at commit `6893f536`. Restore them with `python3 miniapps/seas/large_data/fetch_large_data.py seas-gold-tpv102-tpv104` (checked against `miniapps/seas/large_data/MANIFEST.sha256`).

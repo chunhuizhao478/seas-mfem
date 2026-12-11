@@ -45,3 +45,7 @@ another cluster adjust the module lines, `LD_LIBRARY_PATH=${TACC_HYPRE_LIB}:...`
 sbatch has no absolute paths.
 
 Gold folder added in f127ef9 (2026-06-04); README added 2026-10-17 by Chunhui Zhao's request (trace and reproduce every gold from its commit).
+
+## Raw data on Zenodo
+
+The 16 large raw output files of this run (each 1 MB or more) are not in git. They are in zip `seas-gold-tpv205` of Zenodo record [10.5281/zenodo.25076243](https://doi.org/10.5281/zenodo.25076243), byte for byte as at commit `6893f536`. Restore them with `python3 miniapps/seas/large_data/fetch_large_data.py seas-gold-tpv205` (checked against `miniapps/seas/large_data/MANIFEST.sha256`).

@@ -129,3 +129,7 @@ renamed to compare_summary.json; the plot tag was tpv22_200m_p123_vista before t
 
 - Requested by Chunhui Zhao (complex fault geometries, 2026-10-25): "tpv22 p3 results look good to me, gold the
   results, commit and push".
+
+## Raw data on Zenodo
+
+The 18 large raw output files of this run (each 1 MB or more) are not in git. They are in zip `seas-gold-tpv22-tpv26-tpv27` of Zenodo record [10.5281/zenodo.25076243](https://doi.org/10.5281/zenodo.25076243), byte for byte as at commit `6893f536`. Restore them with `python3 miniapps/seas/large_data/fetch_large_data.py seas-gold-tpv22-tpv26-tpv27` (checked against `miniapps/seas/large_data/MANIFEST.sha256`).

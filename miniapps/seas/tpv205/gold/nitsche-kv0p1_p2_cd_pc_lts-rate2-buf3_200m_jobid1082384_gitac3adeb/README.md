@@ -84,3 +84,7 @@ wrote the JSON to) and the plots. compare_gold.txt holds the per-station numbers
 and for round 1 (job 1081277, whose station files stayed off the repo).
 
 - Requested by Chunhui Zhao (Nitsche profiling, plan item 7: local time stepping golds, 2026-10-20).
+
+## Raw data of other runs used above
+
+The commands above read raw outputs of `mixedflux_p1_rk45_jobidcombined_7762879_7763019_git04674fc`. Those files are not in git (Zenodo record [10.5281/zenodo.25076243](https://doi.org/10.5281/zenodo.25076243)). Restore them first with `python3 miniapps/seas/large_data/fetch_large_data.py seas-gold-tpv205`.

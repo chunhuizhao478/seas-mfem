@@ -102,3 +102,7 @@ with the awk command in results/THIN_INFO.txt. The comparison and plots were mad
         --run "p3|Nitsche p=3 200 m LTS (Vista 1098314)|$D/results" --cmp $D/plots/compare.txt
 
 - Requested by Chunhui Zhao (complex fault geometries, 2026-11-01): "gold the seissol with gap and mfem results".
+
+## Raw data on Zenodo
+
+The 14 large raw output files of this run in `results/` (each 1 MB or more) are not in git. They are in zip `seas-gold-tpv6-tpv7-tpv12-tpv15` of Zenodo record [10.5281/zenodo.25076243](https://doi.org/10.5281/zenodo.25076243), byte for byte as at commit `6893f536`. Restore them with `python3 miniapps/seas/large_data/fetch_large_data.py seas-gold-tpv6-tpv7-tpv12-tpv15` (checked against `miniapps/seas/large_data/MANIFEST.sha256`). The SeisSol reference files in `reference_seissol_gap/` (CVWS user pelties) stay in git; the zip also holds a copy of them.

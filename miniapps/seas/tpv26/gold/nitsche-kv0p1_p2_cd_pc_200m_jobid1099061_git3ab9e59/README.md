@@ -88,3 +88,7 @@ From results/driver.log; Vista gg charges 0.33 SU per node-hour.
 
 The old-mesh run 1094998 (same layout and deck, 2,995,976 tets) took 97,755 steps at 12.8 ms per step: Vista's
 gmsh made a smaller smallest element with the station vertices, so dt fell 19 % and the step count rose by the same.
+
+## Raw data on Zenodo
+
+The 18 large raw output files of this run (each 1 MB or more) are not in git. They are in zip `seas-gold-tpv22-tpv26-tpv27` of Zenodo record [10.5281/zenodo.25076243](https://doi.org/10.5281/zenodo.25076243), byte for byte as at commit `6893f536`. Restore them with `python3 miniapps/seas/large_data/fetch_large_data.py seas-gold-tpv22-tpv26-tpv27` (checked against `miniapps/seas/large_data/MANIFEST.sha256`).

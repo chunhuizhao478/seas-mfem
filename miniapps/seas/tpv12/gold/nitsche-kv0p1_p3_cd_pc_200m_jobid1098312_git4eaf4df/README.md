@@ -113,3 +113,7 @@ renamed to compare_summary.json.
         --run "p3|Nitsche p=3 200 m (Vista 1098312)|$D/results" --cmp $D/plots/compare.txt
 
 - Requested by Chunhui Zhao (complex fault geometries, 2026-10-25).
+
+## Raw data on Zenodo
+
+The 10 large raw output files of this run (each 1 MB or more) are not in git. They are in zip `seas-gold-tpv6-tpv7-tpv12-tpv15` of Zenodo record [10.5281/zenodo.25076243](https://doi.org/10.5281/zenodo.25076243), byte for byte as at commit `6893f536`. Restore them with `python3 miniapps/seas/large_data/fetch_large_data.py seas-gold-tpv6-tpv7-tpv12-tpv15` (checked against `miniapps/seas/large_data/MANIFEST.sha256`).

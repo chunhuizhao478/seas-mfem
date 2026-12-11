@@ -41,7 +41,7 @@ This README was written on 2026-12-04, after the run, from the job logs, sacct a
   `grep -a`), per-node memory logs, the event catalog and the events file (rupture area, average stress drop, slip).
 - `compare/`: station comparison against Tandem P4 2.5 km, Tandem P6 4 km, Tri-BIE and EQsim to 1800 yr (PDF, event
   summary `summary.txt`, plotting script `bp5qd_std.py`).
-- `MANIFEST.sha256`: sha256 of every file here.
+- `MANIFEST.sha256`: sha256 of every file here. The 28 `scec_upload/` files are on Zenodo (see the end of this README); until they are restored, check with `sha256sum -c --ignore-missing MANIFEST.sha256`.
 
 Not included (on Vista in the run folder `$SCRATCH/scec_bp5/qd_p4_2500m_1800_1176246`):
 `bp5_qd_p4_2500m_1800yr_fault_snapshots.vtkhdf` (285 MB), `..._surface_snapshots.vtkhdf` (118 MB), the raw `*.txt`
@@ -137,3 +137,7 @@ x 77 points; rupture.dat 5207 positions (of 25620 fault DOF rows) from the event
   -0.22 to +0.17 m (`compare/`, page 2). It is suspected to come from the top-edge traction, but the effect in the
   cycle has not been measured, and the target value at the trace is an open decision (D-05 in the docs commit
   e7d791e9, "Docs: BP5 dip slip, static Okada check", `miniapps/seas/docs/features/bp5-dip/`).
+
+## Raw data on Zenodo
+
+The 28 large raw output files of this run (each 1 MB or more) are not in git. They are in zip `seas-gold-bp5` of Zenodo record [10.5281/zenodo.25076243](https://doi.org/10.5281/zenodo.25076243), byte for byte as at commit `6893f536`. Restore them with `python3 miniapps/seas/large_data/fetch_large_data.py seas-gold-bp5` (checked against `miniapps/seas/large_data/MANIFEST.sha256`).

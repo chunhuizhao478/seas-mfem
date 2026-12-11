@@ -97,3 +97,7 @@ From results/driver.log; Vista gg charges 0.33 SU per node-hour.
 
 TPV27 p2 1114571 (24 x 128) ran 17.1 ms per step; per step p3 costs 2.56 x p2 per node-equivalent
 (32.8 x 32 / (17.1 x 24)).
+
+## Raw data on Zenodo
+
+The 18 large raw output files of this run (each 1 MB or more) are not in git. They are in zip `seas-gold-tpv22-tpv26-tpv27` of Zenodo record [10.5281/zenodo.25076243](https://doi.org/10.5281/zenodo.25076243), byte for byte as at commit `6893f536`. Restore them with `python3 miniapps/seas/large_data/fetch_large_data.py seas-gold-tpv22-tpv26-tpv27` (checked against `miniapps/seas/large_data/MANIFEST.sha256`).
