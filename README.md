@@ -135,6 +135,8 @@ python3 miniapps/seas/large_data/fetch_large_data.py            # everything
 python3 miniapps/seas/large_data/fetch_large_data.py --verify   # check files on disk
 ```
 
+Other codes' SCEC reference results used by the comparison scripts are not redistributed here; download them from the [SCEC Code Verification](https://strike.scec.org/cvws/) or [SEAS](https://strike.scec.org/cvws/seas/) sites ([`REFERENCE_DATA.md`](miniapps/seas/large_data/REFERENCE_DATA.md) lists them).
+
 See [`miniapps/seas/large_data/README.md`](miniapps/seas/large_data/README.md).
 
 ## Citing and license

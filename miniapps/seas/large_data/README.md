@@ -35,13 +35,13 @@ Every extracted file is checked against `MANIFEST.sha256`. Downloads are cached 
 - Gold READMEs, MANIFESTs, run logs, job scripts, decks, comparison plots (PDF/PNG) and small summaries.
 - The 50-step regression goldens (`bp5/benchmark_data/golden_*_50step`), used by the regression checks.
 - Small meshes, the `.geo` files and mesh generators.
-- Files that decks, job scripts or scripts in the repo read from the checkout also stay in git (203 of the 643; Zenodo holds copies too): the referenced BP1 and BP5 meshes, the BP5 goldens `golden_fd_vista_576r_p2_1000m`, `golden_parallel_400r_p1_1000m`, `golden_tandem_p1_1000m` and `golden_vista_144r_p1_1000m`, nine TPV104/TPV205 gold folders read by the profiling and rheology jobs, and the 13 SeisSol files in `tpv15/gold/*/reference_seissol_gap/`. So a fresh checkout reports `verify: 203 ok, 0 bad, 440 missing` until the zips are restored.
+- None of the 643 files listed in `MANIFEST.sha256` is in git on `main`: a fresh checkout reports `verify: 0 ok, 0 bad, 643 missing`. Decks, job scripts and scripts that read gold outputs or the large BP1/BP5 meshes need the zips restored first (`fetch_large_data.py`, above).
 
 ## Not on Zenodo
 
-Other modelers' SCEC reference outputs (`*/benchmark_data/scec_*`, BP1/BP2 `*-res.txt`, DRDG3D) are not ours to republish, so they are not on Zenodo. They stay in git for now, because fetch scripts exist only for some problems (TPV7, TPV102 body, TPV34 on another branch).
+Other modelers' SCEC reference outputs (`*/benchmark_data/scec_*`, DRDG3D, SeisSol, BP1/BP2 `*-res.txt` of other groups) are not ours to republish, so they are neither on Zenodo nor in git on `main`. [`REFERENCE_DATA.md`](REFERENCE_DATA.md) lists each folder, code and file names; download the files from the SCEC Code Verification site (https://strike.scec.org/cvws/) or the SEAS benchmark site (https://strike.scec.org/cvws/seas/) into the folder named there before running a comparison script.
 
-One exception: zip `seas-gold-tpv6-tpv7-tpv12-tpv15` also holds 13 SeisSol TPV15 reference files (`tpv15/gold/*/reference_seissol_gap/`, CVWS user pelties), because they sit inside our gold folder. Their originals stay in git.
+One exception: zip `seas-gold-tpv6-tpv7-tpv12-tpv15` also holds 13 SeisSol TPV15 reference files (`tpv15/gold/*/reference_seissol_gap/`, CVWS user pelties), because they sit inside our gold folder.
 
 ## Adding new large files
 
