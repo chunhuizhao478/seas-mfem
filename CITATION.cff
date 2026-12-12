@@ -1,6 +1,9 @@
 cff-version: 1.2.0
 title: SEAS-MFEM
 type: software
+version: '1.0'
+date-released: '2026-12-11'
+doi: 10.5281/zenodo.25108854
 message: >-
   If you use SEAS-MFEM or its results, please cite it as below.
   Unreleased features are not in this repository; for collaboration
@@ -29,6 +32,12 @@ keywords:
   - MFEM
   - SCEC
 identifiers:
+  - type: doi
+    value: 10.5281/zenodo.25108854
+    description: SEAS-MFEM, all versions (software, Zenodo concept DOI)
+  - type: doi
+    value: 10.5281/zenodo.25108855
+    description: SEAS-MFEM v1.0 (software, Zenodo)
   - type: doi
     value: 10.5281/zenodo.25076243
     description: Gold simulation outputs and meshes of the SCEC benchmarks

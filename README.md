@@ -2,6 +2,8 @@
 
 # SEAS-MFEM
 
+[![DOI](https://zenodo.org/badge/DOI/10.5281/zenodo.25108854.svg)](https://doi.org/10.5281/zenodo.25108854)
+
 **Earthquake-cycle and dynamic-rupture simulation on top of [MFEM](https://mfem.org).**
 
 **Author:** developed by **Chunhui Zhao**, Postdoctoral Researcher at the [Statewide California Earthquake Center (SCEC)](https://www.scec.org).  
@@ -141,7 +143,7 @@ See [`miniapps/seas/large_data/README.md`](miniapps/seas/large_data/README.md).
 
 ## Citing and license
 
-If you use SEAS-MFEM or its results, please cite it: GitHub's "Cite this repository" button gives the reference from [`CITATION.cff`](CITATION.cff). To cite the benchmark data, use [doi:10.5281/zenodo.25076243](https://doi.org/10.5281/zenodo.25076243).
+If you use SEAS-MFEM or its results, please cite it: all releases are archived on Zenodo under [doi:10.5281/zenodo.25108854](https://doi.org/10.5281/zenodo.25108854) (v1.0: [doi:10.5281/zenodo.25108855](https://doi.org/10.5281/zenodo.25108855)), and GitHub's "Cite this repository" button gives the reference from [`CITATION.cff`](CITATION.cff). To cite the benchmark data, use [doi:10.5281/zenodo.25076243](https://doi.org/10.5281/zenodo.25076243).
 
 Features under development are not yet in this repository. If you are interested in collaborating or in using capabilities that are not released, please contact [zhaochun@usc.edu](mailto:zhaochun@usc.edu).
 
