@@ -893,3 +893,9 @@ tpv205/gold/nitsche-kv0p1_p2_cd_pc_lts-rate2-buf3_200m_jobid1082384_gitac3adeb/r
 /tpv31/benchmark_data/scec_seisol/
 /bp1/benchmark_data/bp1-qd-tandem-*
 /bp2/benchmark_data_800m/*.txt
+# main keeps no publisher-copyrighted journal PDFs; see REFERENCES.md beside each (2026-12-11)
+/bp5/benchmark_document/A discontinuous Galerkin method*.pdf
+/tpv102/benchmark_document/An arbitrary high-order*.pdf
+/tpv102/benchmark_document/Journal of Geophysical Research*.pdf
+/tpv104/benchmark_document/JGR Solid Earth*.pdf
+/safs/project_7.0_alternative/stress/reference/*.pdf
